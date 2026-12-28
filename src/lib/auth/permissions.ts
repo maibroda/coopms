@@ -1,4 +1,4 @@
-export type Role = "ADMIN" | "TREASURER" | "MEMBER";
+export type Role = "ADMIN" | "TREASURER" | "MEMBER" | "SECRETARY" | "COMMITTEE" | "BRANCH_OFFICER" | "AUDITOR";
 
 export const PERMISSIONS = [
   "dashboard.view",
@@ -22,6 +22,11 @@ export const PERMISSIONS = [
   "audit.view",
   "dividend.view",
   "dividend.manage",
+  "complaint.view",
+  "complaint.manage",
+  "ledger.view",
+  "ledger.manage",
+  "fixedAsset.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -46,8 +51,69 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "payments.manage",
     "audit.view",
     "dividend.view",
+    "complaint.view",
+    "complaint.manage",
+    "ledger.view",
+    "ledger.manage",
+    "fixedAsset.manage",
   ],
   MEMBER: ["self.view", "self.request"],
+  // Records/minutes, member records, notifications — view-heavy, no money-moving authority.
+  SECRETARY: [
+    "dashboard.view",
+    "member.view",
+    "member.manage",
+    "contribution.view",
+    "loan.view",
+    "sale.view",
+    "schedule.view",
+    "reports.view",
+    "complaint.view",
+  ],
+  // Oversight — broad view access, no approve/post/process authority.
+  COMMITTEE: [
+    "dashboard.view",
+    "member.view",
+    "contribution.view",
+    "loan.view",
+    "sale.view",
+    "schedule.view",
+    "reports.view",
+    "dividend.view",
+    "complaint.view",
+    "ledger.view",
+  ],
+  // A scoped-down Treasurer: manages members/loans/contributions end to end (including approving
+  // member requests and posting the deduction schedule), but nothing cooperative-wide like
+  // dividends, the ledger, or settings. Sees the whole cooperative — no branch/department data
+  // scoping is enforced.
+  BRANCH_OFFICER: [
+    "dashboard.view",
+    "member.view",
+    "member.manage",
+    "contribution.view",
+    "contribution.manage",
+    "loan.view",
+    "loan.manage",
+    "schedule.view",
+    "schedule.post",
+    "reports.view",
+    "approvals.manage",
+  ],
+  // Read-only access to everything, including the audit log, for an external or internal auditor.
+  AUDITOR: [
+    "dashboard.view",
+    "member.view",
+    "contribution.view",
+    "loan.view",
+    "sale.view",
+    "schedule.view",
+    "reports.view",
+    "dividend.view",
+    "complaint.view",
+    "ledger.view",
+    "audit.view",
+  ],
 };
 
 export function can(role: Role, permission: Permission): boolean {

@@ -8,6 +8,7 @@ import { SettingsForm } from "@/components/forms/settings-form";
 import { AddLoanProductForm, ToggleLoanProductButton } from "@/components/forms/loan-product-manager";
 import { ProductSalesToggle } from "@/components/forms/product-sales-toggle";
 import { AppropriationRatesForm } from "@/components/forms/appropriation-rates-form";
+import { DividendDistributionMethodToggle } from "@/components/forms/dividend-distribution-method-toggle";
 
 export default async function OrganizationSettingsPage() {
   await requirePage("settings.manage");
@@ -58,6 +59,22 @@ export default async function OrganizationSettingsPage() {
               dividendRepaymentRatio: settings.dividendRepaymentRatio,
             }}
           />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Dividend distribution method</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            The default method every new <Link href="/dividends" className="underline">Dividends</Link> declaration uses.
+            Member Claim-Based requires each member to claim their dividend by a deadline; Automatic Bank Payment schedules
+            every eligible member for payment with no claim step. Changing this only affects declarations drafted after the
+            change — each declaration snapshots the method in force when it was drafted, so switching this never alters an
+            existing declaration&apos;s workflow.
+          </p>
+        </CardHeader>
+        <CardContent className="p-4">
+          <DividendDistributionMethodToggle method={settings.dividendDistributionMethod} />
         </CardContent>
       </Card>
 

@@ -18,6 +18,8 @@ import {
   Settings,
   Plug,
   FileText,
+  MessageCircle,
+  BookOpen,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -36,6 +38,8 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   Settings,
   Plug,
   FileText,
+  MessageCircle,
+  BookOpen,
 };
 
 function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => void }) {

@@ -15,8 +15,14 @@ describe("Dividend declaration — 60:40 savings/loan-repayment split", () => {
 
   beforeAll(async () => {
     await db.$transaction([
+      db.dividendClaim.deleteMany(),
+      db.dividendScenarioAllocation.deleteMany(),
+      db.dividendScenarioSnapshot.deleteMany(),
       db.dividendAllocation.deleteMany(),
       db.surplusDeclaration.deleteMany(),
+      // dividendAllocationScenario is a shared global config table (like cooperativeSettings)
+      // read by other test files running in parallel against the same database — never deleted
+      // here, only lazily seeded once via listScenarios()'s ensureDefaults().
       db.paymentClaim.deleteMany(),
       db.auditLog.deleteMany(),
       db.cooperativeSettings.deleteMany(),
@@ -108,28 +114,41 @@ describe("Dividend declaration — 60:40 savings/loan-repayment split", () => {
     expect(d.status).toBe("DRAFT");
   });
 
-  it("splits the dividend pool 60:40 and matches the cooperative's own worked example exactly", async () => {
-    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2026 } });
-    expect(Number(d.dividendSavingsPool)).toBe(600000);
-    expect(Number(d.dividendRepaymentPool)).toBe(400000);
-    expect(Number(d.totalEligibleSavings)).toBe(5000000);
-    expect(Number(d.totalEligibleRepayments)).toBe(2000000);
-    expect(Number(d.unallocatedRepaymentPool)).toBe(0); // fully allocated — both members had repayments
+  it("splits the dividend pool 60:40 via the default SAVINGS/LOAN_REPAYMENT scenarios and matches the cooperative's own worked example exactly", async () => {
+    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2026 }, include: { scenarioSnapshots: true } });
+    const savingsSnapshot = d.scenarioSnapshots.find((s) => s.scenarioKey === "SAVINGS")!;
+    const repaymentSnapshot = d.scenarioSnapshots.find((s) => s.scenarioKey === "LOAN_REPAYMENT")!;
+    expect(Number(savingsSnapshot.poolAmount)).toBe(600000);
+    expect(Number(repaymentSnapshot.poolAmount)).toBe(400000);
+    expect(Number(savingsSnapshot.totalEligibleBasis)).toBe(5000000);
+    expect(Number(repaymentSnapshot.totalEligibleBasis)).toBe(2000000);
+    expect(Number(repaymentSnapshot.unallocatedPool)).toBe(0); // fully allocated — both members had repayments
 
-    const allocationA = await db.dividendAllocation.findFirstOrThrow({ where: { declarationId: d.id, memberId: memberAId } });
-    expect(Number(allocationA.savingsDividend)).toBe(60000);
-    expect(Number(allocationA.repaymentDividend)).toBe(40000);
+    const allocationA = await db.dividendAllocation.findFirstOrThrow({
+      where: { declarationId: d.id, memberId: memberAId },
+      include: { scenarioAllocations: true },
+    });
+    const savingsAllocA = allocationA.scenarioAllocations.find((a) => a.scenarioKey === "SAVINGS")!;
+    const repaymentAllocA = allocationA.scenarioAllocations.find((a) => a.scenarioKey === "LOAN_REPAYMENT")!;
+    expect(Number(savingsAllocA.allocatedAmount)).toBe(60000);
+    expect(Number(repaymentAllocA.allocatedAmount)).toBe(40000);
     expect(Number(allocationA.totalDividend)).toBe(100000);
   });
 
-  it("flags the repayment pool as fully unallocated when nobody repaid anything that year", async () => {
+  it("flags the repayment scenario's pool as fully unallocated when nobody repaid anything that year", async () => {
     const d = await declareOrRecomputeDraft(adminCtx, { year: 2027, declaredSurplus: 1000000 });
-    expect(Number(d.totalEligibleRepayments)).toBe(0);
-    expect(Number(d.unallocatedRepaymentPool)).toBe(200000); // the full 40% pool — per the ELSE-branch rule
+    const repaymentSnapshot = await db.dividendScenarioSnapshot.findFirstOrThrow({ where: { declarationId: d.id, scenarioKey: "LOAN_REPAYMENT" } });
+    expect(Number(repaymentSnapshot.totalEligibleBasis)).toBe(0);
+    expect(Number(repaymentSnapshot.unallocatedPool)).toBe(200000); // the full 40% pool goes unallocated
 
-    const allocationA = await db.dividendAllocation.findFirstOrThrow({ where: { declarationId: d.id, memberId: memberAId } });
-    expect(Number(allocationA.repaymentDividend)).toBe(0);
-    expect(Number(allocationA.savingsDividend)).toBeGreaterThan(0); // savings component still distributes fully
+    const allocationA = await db.dividendAllocation.findFirstOrThrow({
+      where: { declarationId: d.id, memberId: memberAId },
+      include: { scenarioAllocations: true },
+    });
+    const repaymentAllocA = allocationA.scenarioAllocations.find((a) => a.scenarioKey === "LOAN_REPAYMENT");
+    expect(repaymentAllocA).toBeUndefined(); // zero-amount scenario allocations aren't persisted
+    const savingsAllocA = allocationA.scenarioAllocations.find((a) => a.scenarioKey === "SAVINGS")!;
+    expect(Number(savingsAllocA.allocatedAmount)).toBeGreaterThan(0); // savings component still distributes fully
   });
 
   it("is admin-only to declare — treasurer is rejected", async () => {
@@ -138,7 +157,7 @@ describe("Dividend declaration — 60:40 savings/loan-repayment split", () => {
 
   it("locks a declaration once approved — recompute and delete are then refused", async () => {
     const d = await declareOrRecomputeDraft(adminCtx, { year: 2029, declaredSurplus: 500000 });
-    await approveDeclaration(adminCtx, d.id);
+    await approveDeclaration(adminCtx, d.id, { claimDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
     await expect(declareOrRecomputeDraft(adminCtx, { year: 2029, declaredSurplus: 600000 })).rejects.toThrow(/approved/i);
   });
 
@@ -147,7 +166,7 @@ describe("Dividend declaration — 60:40 savings/loan-repayment split", () => {
     expect(draftYears).not.toContain(2026); // 2026 is still DRAFT — not shown to the member
 
     const d2026 = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2026 } });
-    await approveDeclaration(adminCtx, d2026.id);
+    await approveDeclaration(adminCtx, d2026.id, { claimDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
     const afterApproval = (await getMyDividendHistory(memberACtx)).map((h) => h.declaration.year);
     expect(afterApproval).toContain(2026);
   });

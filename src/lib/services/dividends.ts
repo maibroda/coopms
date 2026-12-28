@@ -1,10 +1,15 @@
 import { db } from "@/lib/db";
 import { num, round2, sum } from "@/lib/money";
+import { addMonths, monthStart } from "@/lib/dates";
 import { logAudit } from "./auditLog";
 import { getSettings } from "./settings";
+import { listScenarios } from "./dividendScenarios";
+import { notifyMember } from "./notifications";
 import { paginate } from "@/lib/pagination";
 import type { Ctx } from "@/lib/auth/context";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
+import { claimReference } from "./dividendClaims";
+import type { DividendAllocationScenario, DividendCalculationBasis } from "@prisma/client";
 
 function requireView(ctx: Ctx) {
   if (!can(ctx.role, "dividend.view")) throw new ForbiddenError("dividend.view");
@@ -14,12 +19,83 @@ function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "dividend.manage")) throw new ForbiddenError("dividend.manage");
 }
 
+interface MemberBasisInput {
+  status: "ACTIVE" | "INACTIVE";
+  dateJoined: Date;
+  openingSavingsBalance: number;
+  openingShareCapitalBalance: number;
+  savingsHistory: { month: Date; amount: number }[]; // all contributions with month <= yearEnd
+  shareCapitalHistory: { month: Date; amount: number }[]; // same, for share capital
+  loanRepayments: { principal: number; interest: number; amount: number }[]; // within this year only
+}
+
 /**
- * coopms has no general ledger — no expense tracking, no trading account — so it cannot derive
- * a year's surplus itself. `declaredSurplus` is the audited figure an Admin brings in from
- * wherever the cooperative's real bookkeeping happens; everything downstream (appropriation,
- * dividend pools, the per-member split) is computed from that single input plus data coopms
- * already has natively: member savings (Contribution) and loan repayments (LoanRepayment).
+ * Computes one member's eligible basis for one scenario. SAVINGS_TOTAL/SAVINGS_CLOSING are
+ * identical in this system — coopms tracks savings as a running cumulative balance, not period
+ * transactions, so "total eligible" and "closing balance" are the same figure (and intentionally
+ * match the pre-existing fixed-formula computation exactly, so the pre-seeded 60/40 scenarios
+ * reproduce historical behavior byte-for-byte). SHARE_CAPITAL_* mirrors SAVINGS_* against the
+ * share-capital ledger instead. AVERAGE bases average the 12 (or fewer, for a mid-year joiner —
+ * unless newJoinerTreatment is FULL) end-of-month balances across the year.
+ */
+function computeEligibleBasis(
+  basis: DividendCalculationBasis,
+  m: MemberBasisInput,
+  yearStart: Date,
+  yearEnd: Date,
+  treatJoinAsFullYear: boolean,
+): number {
+  if (basis === "LOAN_REPAYMENT_PRINCIPAL") return round2(sum(m.loanRepayments.map((r) => r.principal)));
+  if (basis === "LOAN_REPAYMENT_INTEREST") return round2(sum(m.loanRepayments.map((r) => r.interest)));
+  if (basis === "LOAN_REPAYMENT_TOTAL") return round2(sum(m.loanRepayments.map((r) => r.amount)));
+
+  const isShareCapital = basis.startsWith("SHARE_CAPITAL");
+  const opening = isShareCapital ? m.openingShareCapitalBalance : m.openingSavingsBalance;
+  const history = isShareCapital ? m.shareCapitalHistory : m.savingsHistory;
+  const closing = round2(opening + sum(history.map((c) => c.amount)));
+
+  if (basis === "SAVINGS_TOTAL" || basis === "SAVINGS_CLOSING" || basis === "SHARE_CAPITAL_TOTAL" || basis === "SHARE_CAPITAL_CLOSING") {
+    return closing;
+  }
+
+  const effectiveStart =
+    !treatJoinAsFullYear && m.dateJoined > yearStart ? monthStart(m.dateJoined.getUTCFullYear(), m.dateJoined.getUTCMonth() + 1) : yearStart;
+
+  if (basis === "SAVINGS_MONTHLY_AVG" || basis === "SHARE_CAPITAL_MONTHLY_AVG") {
+    const duringPeriod = history.filter((c) => c.month >= effectiveStart && c.month <= yearEnd);
+    let months = 0;
+    for (let cursor = effectiveStart; cursor <= yearEnd; cursor = addMonths(cursor, 1)) months++;
+    return months > 0 ? round2(sum(duringPeriod.map((c) => c.amount)) / months) : 0;
+  }
+
+  // SAVINGS_AVERAGE / SHARE_CAPITAL_AVERAGE — average of end-of-month cumulative balances.
+  const byMonth = new Map(history.map((c) => [c.month.getTime(), c.amount]));
+  let running = opening + sum(history.filter((c) => c.month.getTime() < effectiveStart.getTime()).map((c) => c.amount));
+  const monthlyBalances: number[] = [];
+  for (let cursor = effectiveStart; cursor <= yearEnd; cursor = addMonths(cursor, 1)) {
+    running += byMonth.get(cursor.getTime()) ?? 0;
+    monthlyBalances.push(running);
+  }
+  return monthlyBalances.length ? round2(sum(monthlyBalances) / monthlyBalances.length) : 0;
+}
+
+function scenarioAppliesToMember(scenario: DividendAllocationScenario, m: MemberBasisInput, yearStart: Date, yearEnd: Date): boolean {
+  if (m.status === "INACTIVE" && scenario.inactiveMemberTreatment === "EXCLUDE") return false;
+  const joinedThisYear = m.dateJoined >= yearStart && m.dateJoined <= yearEnd;
+  if (joinedThisYear && scenario.newJoinerTreatment === "EXCLUDE") return false;
+  return true;
+}
+
+/**
+ * `declaredSurplus` is still a plain number the Admin types in here, not computed by this
+ * function — but it no longer has to come from outside the app. `getProfitOrLoss` in
+ * financials.ts computes a year's Surplus or Deficit (Trading Account + loan/land interest −
+ * expenses − audit fee) from the year-end close plus coopms's own savings/loan data, and the
+ * P&L page links here with that figure ready to paste in. The 5-way surplus appropriation
+ * (reserve/education/dividend/honorarium/meeting) is unchanged from the original fixed-formula
+ * design. Only the dividend pool's split among members now comes from the active
+ * DividendAllocationScenario rows (see dividendScenarios.ts) instead of a hardcoded 60/40 split —
+ * one DividendScenarioSnapshot + per-member DividendScenarioAllocation row per active scenario.
  */
 export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; declaredSurplus: number }) {
   requireManage(ctx);
@@ -35,6 +111,13 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
     throw new Error(`${input.year}'s dividend declaration is already approved and locked. Approved declarations cannot be recomputed.`);
   }
 
+  const scenarios = (await listScenarios(ctx)).filter((s) => s.isActive);
+  if (scenarios.length === 0) throw new Error("No active dividend allocation scenarios are configured.");
+  const percentageSum = round2(scenarios.reduce((a, s) => a + num(s.percentage), 0) * 100);
+  if (Math.abs(percentageSum - 100) > 0.05) {
+    throw new Error(`Active dividend allocation scenarios must sum to 100% (currently ${percentageSum.toFixed(2)}%).`);
+  }
+
   const settings = await getSettings();
   const declaredSurplus = round2(input.declaredSurplus);
 
@@ -44,61 +127,92 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
   const honorariumAmount = round2(declaredSurplus * settings.honorariumRate);
   const meetingExpensesAmount = round2(declaredSurplus * settings.meetingExpensesRate);
 
-  const dividendSavingsPool = round2(dividendAmount * settings.dividendSavingsRatio);
-  const dividendRepaymentPool = round2(dividendAmount * settings.dividendRepaymentRatio);
-
   const yearStart = new Date(Date.UTC(input.year, 0, 1));
   const yearEnd = new Date(Date.UTC(input.year, 11, 31));
 
   const [members, repaymentRows] = await Promise.all([
     db.member.findMany({
-      select: { id: true, openingSavingsBalance: true, contributions: { where: { month: { lte: yearEnd } }, select: { amount: true } } },
+      select: {
+        id: true,
+        status: true,
+        dateJoined: true,
+        openingSavingsBalance: true,
+        openingShareCapitalBalance: true,
+        contributions: { where: { month: { lte: yearEnd } }, select: { month: true, amount: true } },
+        shareCapitalContributions: { where: { month: { lte: yearEnd } }, select: { month: true, amount: true } },
+      },
     }),
     db.loanRepayment.findMany({
       where: { month: { gte: yearStart, lte: yearEnd } },
-      select: { amount: true, loan: { select: { memberId: true } } },
+      select: { principal: true, interest: true, amount: true, loan: { select: { memberId: true } } },
     }),
   ]);
 
-  const repaymentsByMember = new Map<string, number>();
+  const repaymentsByMember = new Map<string, { principal: number; interest: number; amount: number }[]>();
   for (const r of repaymentRows) {
     const memberId = r.loan.memberId;
-    repaymentsByMember.set(memberId, (repaymentsByMember.get(memberId) ?? 0) + num(r.amount));
+    const list = repaymentsByMember.get(memberId) ?? [];
+    list.push({ principal: num(r.principal), interest: num(r.interest), amount: num(r.amount) });
+    repaymentsByMember.set(memberId, list);
   }
 
-  const perMember = members.map((m) => {
-    const eligibleSavings = round2(num(m.openingSavingsBalance) + sum(m.contributions.map((c) => num(c.amount))));
-    const eligibleRepayments = round2(repaymentsByMember.get(m.id) ?? 0);
-    return { memberId: m.id, eligibleSavings, eligibleRepayments };
-  });
+  const memberBasisInputs = new Map<string, MemberBasisInput>();
+  for (const m of members) {
+    memberBasisInputs.set(m.id, {
+      status: m.status,
+      dateJoined: m.dateJoined,
+      openingSavingsBalance: num(m.openingSavingsBalance),
+      openingShareCapitalBalance: num(m.openingShareCapitalBalance),
+      savingsHistory: m.contributions.map((c) => ({ month: c.month, amount: num(c.amount) })),
+      shareCapitalHistory: m.shareCapitalContributions.map((c) => ({ month: c.month, amount: num(c.amount) })),
+      loanRepayments: repaymentsByMember.get(m.id) ?? [],
+    });
+  }
 
-  const totalEligibleSavings = round2(sum(perMember.map((m) => m.eligibleSavings)));
-  const totalEligibleRepayments = round2(sum(perMember.map((m) => m.eligibleRepayments)));
-
-  const allocations = perMember.map((m) => {
-    const savingsDividend =
-      totalEligibleSavings > 0 ? round2((dividendSavingsPool * m.eligibleSavings) / totalEligibleSavings) : 0;
-    const repaymentDividend =
-      totalEligibleRepayments > 0 ? round2((dividendRepaymentPool * m.eligibleRepayments) / totalEligibleRepayments) : 0;
+  // Per scenario: compute every member's eligible basis, apply inactive/new-joiner/min-balance
+  // rules, then split the scenario's pool proportionally among those who qualify.
+  const scenarioResults = scenarios.map((scenario) => {
+    const perMember = members.map((m) => {
+      const basisInput = memberBasisInputs.get(m.id)!;
+      const applies = scenarioAppliesToMember(scenario, basisInput, yearStart, yearEnd);
+      let eligible = applies
+        ? computeEligibleBasis(scenario.calculationBasis, basisInput, yearStart, yearEnd, scenario.newJoinerTreatment === "FULL")
+        : 0;
+      const minBalance = scenario.minQualifyingBalance != null ? num(scenario.minQualifyingBalance) : null;
+      if (minBalance != null && eligible < minBalance) eligible = 0;
+      return { memberId: m.id, eligible: round2(eligible) };
+    });
+    const totalEligibleBasis = round2(sum(perMember.map((p) => p.eligible)));
+    const poolAmount = round2(dividendAmount * num(scenario.percentage));
+    const allocations = perMember.map((p) => ({
+      memberId: p.memberId,
+      eligible: p.eligible,
+      amount: totalEligibleBasis > 0 ? round2((poolAmount * p.eligible) / totalEligibleBasis) : 0,
+    }));
+    const allocatedSum = round2(sum(allocations.map((a) => a.amount)));
     return {
-      memberId: m.memberId,
-      eligibleSavings: m.eligibleSavings,
-      eligibleRepayments: m.eligibleRepayments,
-      savingsDividend,
-      repaymentDividend,
-      totalDividend: round2(savingsDividend + repaymentDividend),
+      scenario,
+      totalEligibleBasis,
+      poolAmount,
+      unallocatedPool: round2(poolAmount - allocatedSum),
+      allocations,
     };
   });
 
-  const sumRepaymentDividends = round2(sum(allocations.map((a) => a.repaymentDividend)));
-  const unallocatedRepaymentPool = round2(dividendRepaymentPool - sumRepaymentDividends);
+  const totalDividendByMember = new Map<string, number>();
+  for (const r of scenarioResults) {
+    for (const a of r.allocations) {
+      totalDividendByMember.set(a.memberId, round2((totalDividendByMember.get(a.memberId) ?? 0) + a.amount));
+    }
+  }
 
   const declaration = await db.$transaction(async (tx) => {
     if (existing) {
       await tx.dividendAllocation.deleteMany({ where: { declarationId: existing.id } });
+      await tx.dividendScenarioSnapshot.deleteMany({ where: { declarationId: existing.id } });
       await tx.surplusDeclaration.delete({ where: { id: existing.id } });
     }
-    return tx.surplusDeclaration.create({
+    const created = await tx.surplusDeclaration.create({
       data: {
         year: input.year,
         declaredSurplus,
@@ -107,22 +221,52 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
         dividendRate: settings.dividendRate,
         honorariumRate: settings.honorariumRate,
         meetingExpensesRate: settings.meetingExpensesRate,
-        dividendSavingsRatio: settings.dividendSavingsRatio,
-        dividendRepaymentRatio: settings.dividendRepaymentRatio,
         reserveFundAmount,
         educationFundAmount,
         dividendAmount,
         honorariumAmount,
         meetingExpensesAmount,
-        dividendSavingsPool,
-        dividendRepaymentPool,
-        totalEligibleSavings,
-        totalEligibleRepayments,
-        unallocatedRepaymentPool,
+        distributionMethod: settings.dividendDistributionMethod,
         declaredById: ctx.userId,
-        allocations: { create: allocations },
+        allocations: {
+          create: members
+            .filter((m) => (totalDividendByMember.get(m.id) ?? 0) > 0)
+            .map((m) => ({ memberId: m.id, totalDividend: totalDividendByMember.get(m.id) ?? 0 })),
+        },
       },
+      include: { allocations: true },
     });
+
+    await tx.dividendScenarioSnapshot.createMany({
+      data: scenarioResults.map((r) => ({
+        declarationId: created.id,
+        scenarioKey: r.scenario.key,
+        label: r.scenario.label,
+        calculationBasis: r.scenario.calculationBasis,
+        percentage: r.scenario.percentage,
+        poolAmount: r.poolAmount,
+        totalEligibleBasis: r.totalEligibleBasis,
+        unallocatedPool: r.unallocatedPool,
+      })),
+    });
+
+    const allocationIdByMember = new Map(created.allocations.map((a) => [a.memberId, a.id]));
+    const scenarioAllocationRows = scenarioResults.flatMap((r) =>
+      r.allocations
+        .filter((a) => a.amount > 0 && allocationIdByMember.has(a.memberId))
+        .map((a) => ({
+          allocationId: allocationIdByMember.get(a.memberId)!,
+          scenarioKey: r.scenario.key,
+          label: r.scenario.label,
+          eligibleBasisValue: a.eligible,
+          allocatedAmount: a.amount,
+        })),
+    );
+    if (scenarioAllocationRows.length > 0) {
+      await tx.dividendScenarioAllocation.createMany({ data: scenarioAllocationRows });
+    }
+
+    return created;
   });
 
   await logAudit(ctx, {
@@ -133,24 +277,100 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
       year: declaration.year,
       declaredSurplus,
       dividendAmount,
-      dividendSavingsPool,
-      dividendRepaymentPool,
-      unallocatedRepaymentPool,
-      memberCount: allocations.length,
+      scenarios: scenarioResults.map((r) => ({ key: r.scenario.key, poolAmount: r.poolAmount, totalEligibleBasis: r.totalEligibleBasis })),
+      memberCount: declaration.allocations.length,
     },
   });
 
   return declaration;
 }
 
-export async function approveDeclaration(ctx: Ctx, id: string) {
+/**
+ * input.claimDeadline is required for CLAIM_BASED declarations (the original workflow, unchanged)
+ * and ignored for AUTOMATIC_BANK ones — those have no claim step or deadline at all. Branches by
+ * declaration.distributionMethod (snapshotted at draft time — see declareOrRecomputeDraft above),
+ * never by the org's current settings default, so changing that default never alters an
+ * already-drafted declaration's approval behavior.
+ */
+export async function approveDeclaration(
+  ctx: Ctx,
+  id: string,
+  input: { claimDeadline?: Date; reminderStage1Days?: number | null; reminderStage2Days?: number | null; reminderStage3Days?: number | null },
+) {
   requireManage(ctx);
-  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id } });
+  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id }, include: { allocations: true } });
   if (declaration.status === "APPROVED") throw new Error("This declaration is already approved.");
 
-  const updated = await db.surplusDeclaration.update({
-    where: { id },
-    data: { status: "APPROVED", approvedById: ctx.userId, approvedAt: new Date() },
+  const qualifying = declaration.allocations.filter((a) => num(a.totalDividend) > 0);
+  const isAutomatic = declaration.distributionMethod === "AUTOMATIC_BANK";
+  if (!isAutomatic && !(input.claimDeadline && input.claimDeadline > new Date())) {
+    throw new Error("Claim deadline must be in the future.");
+  }
+
+  const { updated, qualifyingMemberIds } = await db.$transaction(async (tx) => {
+    const updated = await tx.surplusDeclaration.update({
+      where: { id },
+      data: {
+        status: "APPROVED",
+        approvedById: ctx.userId,
+        approvedAt: new Date(),
+        claimDeadline: isAutomatic ? null : input.claimDeadline,
+        reminderStage1Days: isAutomatic ? null : (input.reminderStage1Days ?? null),
+        reminderStage2Days: isAutomatic ? null : (input.reminderStage2Days ?? null),
+        reminderStage3Days: isAutomatic ? null : (input.reminderStage3Days ?? null),
+      },
+    });
+
+    const members = await tx.member.findMany({
+      where: { id: { in: qualifying.map((a) => a.memberId) } },
+      select: { id: true, bankName: true, bankAccountNumber: true, bankAccountName: true },
+    });
+    const memberById = new Map(members.map((m) => [m.id, m]));
+
+    if (isAutomatic) {
+      // No member claim action exists for this method — every qualifying member's claim is
+      // created directly, already past the "member claimed it" step (PENDING_VERIFICATION, the
+      // same status claimDividend() sets for a self-service BANK claim today), reusing the exact
+      // same verify -> approve -> process -> paid pipeline. A member with no complete bank
+      // details on file is excluded from that pipeline (MISSING_BANK_DETAILS) until
+      // recheckBankDetails() clears it.
+      await tx.dividendClaim.createMany({
+        data: qualifying.map((a) => {
+          const member = memberById.get(a.memberId);
+          const hasBankDetails = !!(member?.bankName && member?.bankAccountNumber && member?.bankAccountName);
+          return {
+            declarationId: id,
+            memberId: a.memberId,
+            claimDeadline: null,
+            status: hasBankDetails ? ("PENDING_VERIFICATION" as const) : ("MISSING_BANK_DETAILS" as const),
+            paymentMethod: "BANK" as const,
+            bankName: member?.bankName ?? null,
+            bankAccountNumber: member?.bankAccountNumber ?? null,
+            bankAccountName: member?.bankAccountName ?? null,
+            claimReference: claimReference(declaration.year, a.memberId),
+            claimedAt: new Date(),
+          };
+        }),
+        skipDuplicates: true,
+      });
+    } else {
+      await tx.dividendClaim.createMany({
+        data: qualifying.map((a) => {
+          const member = memberById.get(a.memberId);
+          return {
+            declarationId: id,
+            memberId: a.memberId,
+            claimDeadline: input.claimDeadline,
+            bankName: member?.bankName ?? null,
+            bankAccountNumber: member?.bankAccountNumber ?? null,
+            bankAccountName: member?.bankAccountName ?? null,
+          };
+        }),
+        skipDuplicates: true,
+      });
+    }
+
+    return { updated, qualifyingMemberIds: members.map((m) => m.id) };
   });
 
   await logAudit(ctx, {
@@ -158,8 +378,26 @@ export async function approveDeclaration(ctx: Ctx, id: string) {
     entityType: "SurplusDeclaration",
     entityId: id,
     before: { status: declaration.status },
-    after: { status: "APPROVED", year: declaration.year, declaredSurplus: num(declaration.declaredSurplus) },
+    after: {
+      status: "APPROVED",
+      year: declaration.year,
+      declaredSurplus: num(declaration.declaredSurplus),
+      distributionMethod: declaration.distributionMethod,
+      claimDeadline: isAutomatic ? null : input.claimDeadline,
+    },
   });
+
+  for (const memberId of qualifyingMemberIds) {
+    await notifyMember(memberId, {
+      category: "DIVIDEND_DECLARED",
+      title: `${declaration.year} dividend declared`,
+      body: isAutomatic
+        ? `Your ${declaration.year} dividend has been declared and scheduled for payment to your registered bank account.`
+        : `Your ${declaration.year} dividend has been declared. Claim it in My Dividends before ${input.claimDeadline!.toDateString()}.`,
+      linkHref: "/me/dividends",
+    });
+  }
+
   return updated;
 }
 
@@ -187,7 +425,7 @@ export async function listDeclarations(ctx: Ctx) {
 
 export async function getDeclaration(ctx: Ctx, id: string) {
   requireView(ctx);
-  return db.surplusDeclaration.findUniqueOrThrow({ where: { id } });
+  return db.surplusDeclaration.findUniqueOrThrow({ where: { id }, include: { scenarioSnapshots: true } });
 }
 
 /** A member's own approved dividend history — DRAFT declarations are internal working figures
@@ -207,7 +445,10 @@ export async function listAllocations(ctx: Ctx, declarationId: string, opts: { p
   const [items, total] = await Promise.all([
     db.dividendAllocation.findMany({
       where: { declarationId },
-      include: { member: { select: { membershipNumber: true, fullName: true } } },
+      include: {
+        member: { select: { membershipNumber: true, fullName: true } },
+        scenarioAllocations: true,
+      },
       orderBy: { totalDividend: "desc" },
       skip: (opts.page - 1) * opts.pageSize,
       take: opts.pageSize,

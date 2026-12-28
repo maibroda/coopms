@@ -152,16 +152,17 @@ export default async function MeStatementPage() {
         </Table>
       </Card>
 
-      <Card>
-        <CardHeader>
+      <Card className="no-print">
+        <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>My dividends</CardTitle>
+          <Link href="/me/dividends" className="text-sm text-primary underline">
+            View &amp; claim →
+          </Link>
         </CardHeader>
         <Table>
           <THead>
             <TR>
               <TH>Year</TH>
-              <TH>Savings-based</TH>
-              <TH>Repayment-based</TH>
               <TH>Total</TH>
             </TR>
           </THead>
@@ -169,14 +170,12 @@ export default async function MeStatementPage() {
             {dividends.map((d) => (
               <TR key={d.id}>
                 <TD>{d.declaration.year}</TD>
-                <TD>{naira(d.savingsDividend)}</TD>
-                <TD>{naira(d.repaymentDividend)}</TD>
                 <TD className="font-semibold">{naira(d.totalDividend)}</TD>
               </TR>
             ))}
             {dividends.length === 0 && (
               <TR>
-                <TD colSpan={4} className="py-6 text-center text-muted-foreground">
+                <TD colSpan={2} className="py-6 text-center text-muted-foreground">
                   No dividends declared yet.
                 </TD>
               </TR>

@@ -1,6 +1,7 @@
 "use server";
 import { act } from "./_run";
 import * as svc from "@/lib/services/dividends";
+import { extendClaimDeadline } from "@/lib/services/dividendReminders";
 
 export async function declareOrRecomputeDraftAction(year: number, declaredSurplus: number) {
   return act(
@@ -13,14 +14,36 @@ export async function declareOrRecomputeDraftAction(year: number, declaredSurplu
   );
 }
 
-export async function approveDeclarationAction(id: string) {
+export async function approveDeclarationAction(
+  id: string,
+  claimDeadline?: string,
+  reminderStage1Days?: number,
+  reminderStage2Days?: number,
+  reminderStage3Days?: number,
+) {
   return act(
     "dividend.manage",
     async (ctx) => {
-      await svc.approveDeclaration(ctx, id);
-      return { message: "Declaration approved and locked." };
+      await svc.approveDeclaration(ctx, id, {
+        claimDeadline: claimDeadline ? new Date(claimDeadline) : undefined,
+        reminderStage1Days: reminderStage1Days ?? null,
+        reminderStage2Days: reminderStage2Days ?? null,
+        reminderStage3Days: reminderStage3Days ?? null,
+      });
+      return { message: "Declaration approved, locked and members notified." };
     },
-    ["/dividends", `/dividends/${id}`, "/me"],
+    ["/dividends", `/dividends/${id}`, "/me", "/me/dividends"],
+  );
+}
+
+export async function extendClaimDeadlineAction(declarationId: string, newDeadline: string, reason: string) {
+  return act(
+    "dividend.manage",
+    async (ctx) => {
+      await extendClaimDeadline(ctx, declarationId, new Date(newDeadline), reason);
+      return { message: "Claim deadline extended and affected members notified." };
+    },
+    [`/dividends/${declarationId}`, `/dividends/${declarationId}/claims`, "/me/dividends"],
   );
 }
 

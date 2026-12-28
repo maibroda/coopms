@@ -12,7 +12,9 @@ export type NavIcon =
   | "ScrollText"
   | "Settings"
   | "Plug"
-  | "FileText";
+  | "FileText"
+  | "MessageCircle"
+  | "BookOpen";
 
 export interface NavItem {
   href: string;
@@ -30,9 +32,14 @@ export const NAV: NavItem[] = [
   { href: "/schedule", label: "Deduction Schedule", perm: "schedule.view", icon: "CalendarClock" },
   { href: "/reports", label: "Reports", perm: "reports.view", icon: "BarChart3" },
   { href: "/dividends", label: "Dividends", perm: "dividend.view", icon: "PiggyBank" },
+  { href: "/reports/ledger", label: "General Ledger", perm: "ledger.view", icon: "BookOpen" },
+  { href: "/complaints", label: "Complaints", perm: "complaint.view", icon: "MessageCircle" },
   { href: "/audit-log", label: "Audit Log", perm: "audit.view", icon: "ScrollText" },
   { href: "/settings/organization", label: "Organization Settings", perm: "settings.manage", icon: "Settings" },
   { href: "/settings/api-keys", label: "API / ERP Integration", perm: "settings.manage", icon: "Plug" },
 ];
 
-export const SELF_NAV: NavItem[] = [{ href: "/me", label: "My Statement", perm: "self.view", icon: "FileText" }];
+export const SELF_NAV: NavItem[] = [
+  { href: "/me", label: "My Statement", perm: "self.view", icon: "FileText" },
+  { href: "/me/complaints", label: "Complaints", perm: "self.request", icon: "MessageCircle" },
+];

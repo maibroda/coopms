@@ -27,6 +27,7 @@ export async function generateBalanceTemplate(): Promise<Buffer> {
   ws.getRow(1).font = { bold: true };
   ws.addRow({ id: "MEM-000001", name: "John Doe", code: "SAVINGS", amount: 150000 });
   ws.addRow({ id: "MEM-000001", name: "John Doe", code: "LOAN", amount: 0 });
+  ws.addRow({ id: "MEM-000001", name: "John Doe", code: "SHARE_CAPITAL", amount: 20000 });
   ws.addRow({
     id: "MEM-000002",
     name: "Jane Example",
@@ -105,9 +106,9 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
     let status: "APPLIED" | "FAILED" = "APPLIED";
     let message: string | null = null;
 
-    if (codeRaw !== "SAVINGS" && codeRaw !== "LOAN") {
+    if (codeRaw !== "SAVINGS" && codeRaw !== "LOAN" && codeRaw !== "SHARE_CAPITAL") {
       status = "FAILED";
-      message = `Code must be SAVINGS or LOAN, got "${codeRaw}".`;
+      message = `Code must be SAVINGS, LOAN or SHARE_CAPITAL, got "${codeRaw}".`;
     } else if (!Number.isFinite(amount) || amount < 0) {
       status = "FAILED";
       message = "Amount must be a non-negative number.";
@@ -174,6 +175,8 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
       } else {
         if (codeRaw === "SAVINGS") {
           await db.member.update({ where: { id: member.id }, data: { openingSavingsBalance: round2(amount) } });
+        } else if (codeRaw === "SHARE_CAPITAL") {
+          await db.member.update({ where: { id: member.id }, data: { openingShareCapitalBalance: round2(amount) } });
         } else {
           await db.member.update({ where: { id: member.id }, data: { openingLoanBalance: round2(amount) } });
         }
@@ -199,7 +202,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
           rowNumber: r.rowNumber,
           membershipNumber: r.membershipNumber,
           fullNameInFile: r.fullNameInFile || null,
-          code: r.code === "LOAN" ? "LOAN" : "SAVINGS",
+          code: r.code === "LOAN" ? "LOAN" : r.code === "SHARE_CAPITAL" ? "SHARE_CAPITAL" : "SAVINGS",
           amount: r.amount,
           status: r.status,
           message: r.message,

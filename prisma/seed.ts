@@ -25,6 +25,27 @@ const PASSWORD = "Password123!";
 
 async function truncateAll() {
   await db.$transaction([
+    // Children before parents throughout, so every FK is satisfied regardless of DB-level
+    // cascade settings — mirrors the explicit LoanRepayment-before-Loan style below.
+    db.notificationDelivery.deleteMany(),
+    db.notificationEvent.deleteMany(),
+    db.complaintNote.deleteMany(),
+    db.complaint.deleteMany(),
+    db.dividendScenarioAllocation.deleteMany(),
+    db.dividendClaim.deleteMany(),
+    db.dividendScenarioSnapshot.deleteMany(),
+    db.dividendAllocation.deleteMany(),
+    db.surplusDeclaration.deleteMany(),
+    db.dividendAllocationScenario.deleteMany(),
+    db.journalEntryLine.deleteMany(),
+    db.journalEntry.deleteMany(),
+    db.account.deleteMany(),
+    db.bankAccountBalance.deleteMany(),
+    db.bankAccount.deleteMany(),
+    db.expense.deleteMany(),
+    db.financialYearClose.deleteMany(),
+    db.fixedAsset.deleteMany(),
+    db.passwordResetToken.deleteMany(),
     db.auditLog.deleteMany(),
     db.paymentClaim.deleteMany(),
     db.loanProduct.deleteMany(),
@@ -38,6 +59,7 @@ async function truncateAll() {
     db.loan.deleteMany(),
     db.productSale.deleteMany(),
     db.contribution.deleteMany(),
+    db.shareCapitalContribution.deleteMany(),
     db.user.deleteMany(),
     db.member.deleteMany(),
   ]);
@@ -161,6 +183,10 @@ async function main() {
   console.log("Creating users…");
   const admin = await createUser({ email: "admin@coop.test", password: PASSWORD, name: "Admin User", role: "ADMIN" });
   const treasurer = await createUser({ email: "treasurer@coop.test", password: PASSWORD, name: "Bisi Treasurer", role: "TREASURER" });
+  await createUser({ email: "secretary@coop.test", password: PASSWORD, name: "Nkem Secretary", role: "SECRETARY" });
+  await createUser({ email: "committee@coop.test", password: PASSWORD, name: "Dapo Committee", role: "COMMITTEE" });
+  await createUser({ email: "branchofficer@coop.test", password: PASSWORD, name: "Zainab Branch Officer", role: "BRANCH_OFFICER" });
+  await createUser({ email: "auditor@coop.test", password: PASSWORD, name: "Kunle Auditor", role: "AUDITOR" });
   const ctx: Ctx = { userId: admin.id, role: "ADMIN", name: admin.name, email: admin.email };
   const treasurerCtx: Ctx = { userId: treasurer.id, role: "TREASURER", name: treasurer.name, email: treasurer.email };
 

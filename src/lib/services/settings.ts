@@ -4,6 +4,7 @@ import { logAudit } from "./auditLog";
 import type { Ctx } from "@/lib/auth/context";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
 import type { RepaymentType } from "@/lib/calc";
+import type { DividendDistributionMethod } from "@prisma/client";
 
 function requireSettingsManage(ctx: Ctx) {
   if (!can(ctx.role, "settings.manage")) throw new ForbiddenError("settings.manage");
@@ -23,6 +24,9 @@ export interface Settings {
   meetingExpensesRate: number;
   dividendSavingsRatio: number;
   dividendRepaymentRatio: number;
+  legacyReserveFundOpeningBalance: number;
+  legacyEducationFundOpeningBalance: number;
+  dividendDistributionMethod: DividendDistributionMethod;
 }
 
 /**
@@ -46,6 +50,9 @@ export async function getSettings(): Promise<Settings> {
     meetingExpensesRate: num(row.meetingExpensesRate),
     dividendSavingsRatio: num(row.dividendSavingsRatio),
     dividendRepaymentRatio: num(row.dividendRepaymentRatio),
+    legacyReserveFundOpeningBalance: num(row.legacyReserveFundOpeningBalance),
+    legacyEducationFundOpeningBalance: num(row.legacyEducationFundOpeningBalance),
+    dividendDistributionMethod: row.dividendDistributionMethod,
   };
 }
 
@@ -127,6 +134,31 @@ export async function setProductSalesOpen(ctx: Ctx, open: boolean) {
   return row;
 }
 
+/**
+ * The org-wide default dividend distribution method — snapshotted onto each new SurplusDeclaration
+ * at draft time (see declareOrRecomputeDraft() in dividends.ts), so changing this never alters an
+ * already-drafted or approved declaration's own workflow.
+ */
+export async function setDividendDistributionMethod(ctx: Ctx, method: DividendDistributionMethod) {
+  requireSettingsManage(ctx);
+  const before = await getSettings();
+  const row = await db.cooperativeSettings.upsert({
+    where: { id: before.id },
+    create: { dividendDistributionMethod: method, updatedById: ctx.userId },
+    update: { dividendDistributionMethod: method, updatedById: ctx.userId },
+  });
+  cached = null;
+
+  await logAudit(ctx, {
+    action: "DIVIDEND_DISTRIBUTION_METHOD_UPDATED",
+    entityType: "CooperativeSettings",
+    entityId: row.id,
+    before: { dividendDistributionMethod: before.dividendDistributionMethod },
+    after: { dividendDistributionMethod: row.dividendDistributionMethod },
+  });
+  return row;
+}
+
 export interface AppropriationRatesInput {
   reserveFundRate: number;
   educationFundRate: number;
@@ -180,6 +212,49 @@ export async function setAppropriationRates(ctx: Ctx, input: AppropriationRatesI
       meetingExpensesRate: before.meetingExpensesRate,
       dividendSavingsRatio: before.dividendSavingsRatio,
       dividendRepaymentRatio: before.dividendRepaymentRatio,
+    },
+    after: input,
+  });
+  return row;
+}
+
+/**
+ * The Reserve/Education fund balances carried forward from before this cooperative adopted
+ * coopms — set once, for whichever year the financial-statements feature goes live. Every later
+ * year's closing fund balance is this plus the sum of that fund's amount across every APPROVED
+ * SurplusDeclaration since (see financials.ts). Not expected to be edited again once set.
+ */
+export async function setLegacyFundOpeningBalances(
+  ctx: Ctx,
+  input: { legacyReserveFundOpeningBalance: number; legacyEducationFundOpeningBalance: number },
+) {
+  requireSettingsManage(ctx);
+  if (input.legacyReserveFundOpeningBalance < 0 || input.legacyEducationFundOpeningBalance < 0) {
+    throw new Error("Opening fund balances cannot be negative.");
+  }
+  const before = await getSettings();
+  const row = await db.cooperativeSettings.upsert({
+    where: { id: before.id },
+    create: {
+      legacyReserveFundOpeningBalance: round2(input.legacyReserveFundOpeningBalance),
+      legacyEducationFundOpeningBalance: round2(input.legacyEducationFundOpeningBalance),
+      updatedById: ctx.userId,
+    },
+    update: {
+      legacyReserveFundOpeningBalance: round2(input.legacyReserveFundOpeningBalance),
+      legacyEducationFundOpeningBalance: round2(input.legacyEducationFundOpeningBalance),
+      updatedById: ctx.userId,
+    },
+  });
+  cached = null;
+
+  await logAudit(ctx, {
+    action: "LEGACY_FUND_BALANCES_UPDATED",
+    entityType: "CooperativeSettings",
+    entityId: row.id,
+    before: {
+      legacyReserveFundOpeningBalance: before.legacyReserveFundOpeningBalance,
+      legacyEducationFundOpeningBalance: before.legacyEducationFundOpeningBalance,
     },
     after: input,
   });

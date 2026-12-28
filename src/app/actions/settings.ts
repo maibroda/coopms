@@ -1,6 +1,7 @@
 "use server";
 import { act } from "./_run";
 import * as svc from "@/lib/services/settings";
+import type { DividendDistributionMethod } from "@prisma/client";
 
 type V = Record<string, unknown>;
 
@@ -74,5 +75,21 @@ export async function setProductSalesOpenAction(open: boolean) {
       return { message: open ? "Product Sales is now open." : "Product Sales is now closed." };
     },
     ["/settings/organization", "/sales", "/sales/new", "/me", "/me/request-purchase", "/dashboard"],
+  );
+}
+
+export async function setDividendDistributionMethodAction(method: DividendDistributionMethod) {
+  return act(
+    "settings.manage",
+    async (ctx) => {
+      await svc.setDividendDistributionMethod(ctx, method);
+      return {
+        message:
+          method === "AUTOMATIC_BANK"
+            ? "Default dividend distribution method is now Automatic Bank Payment."
+            : "Default dividend distribution method is now Member Claim-Based.",
+      };
+    },
+    ["/settings/organization", "/dividends"],
   );
 }

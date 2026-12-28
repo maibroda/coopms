@@ -41,6 +41,10 @@ export default async function LoginPage() {
           <ul className="grid grid-cols-1 gap-0.5">
             <li>admin@coop.test — Admin</li>
             <li>treasurer@coop.test — Treasurer</li>
+            <li>secretary@coop.test — Secretary</li>
+            <li>committee@coop.test — Committee / Board member</li>
+            <li>branchofficer@coop.test — Branch/Unit officer</li>
+            <li>auditor@coop.test — Auditor</li>
             <li>member1@coop.test — Member self-service</li>
           </ul>
         </div>

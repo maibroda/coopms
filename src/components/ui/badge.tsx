@@ -22,6 +22,21 @@ const STATUS_TONE: Record<string, Tone> = {
   CONFIRMED: "green",
   DRAFT: "amber",
   APPROVED: "green",
+  AWAITING_CLAIM: "gray",
+  CLAIMED: "blue",
+  PENDING_VERIFICATION: "amber",
+  APPROVED_FOR_PAYMENT: "violet",
+  PAYMENT_PROCESSING: "violet",
+  PAID: "green",
+  REINVESTED: "green",
+  EXPIRED_REINVESTED: "amber",
+  EXPIRED_UNCLAIMED: "red",
+  MISSING_BANK_DETAILS: "amber",
+  CANCELLED: "gray",
+  DISPUTED: "red",
+  OPEN: "amber",
+  ESCALATED: "red",
+  RESOLVED: "green",
 };
 
 export function Badge({

@@ -13,6 +13,10 @@ enum Role {
   ADMIN
   TREASURER
   MEMBER
+  SECRETARY
+  COMMITTEE
+  BRANCH_OFFICER
+  AUDITOR
 }
 
 enum UserStatus {
@@ -98,6 +102,17 @@ enum PaymentClaimStatus {
 enum BalanceCode {
   SAVINGS
   LOAN
+  SHARE_CAPITAL
+}
+
+// Distinguishes how a Contribution row came to exist — almost all historical rows were posted by
+// the payroll deduction schedule (schedule.ts), hence the PAYROLL default on backfill. The
+// dividend-reinvestment flow is the first thing that creates a MANUAL-adjacent but distinct kind
+// of contribution, so it gets its own value rather than being blended into either bucket.
+enum ContributionSource {
+  PAYROLL
+  MANUAL
+  DIVIDEND_REINVESTMENT
 }
 
 enum ImportRowStatus {
@@ -121,111 +136,139 @@ model User {
   member       Member?    @relation(fields: [memberId], references: [id])
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
+
+  notifications NotificationEvent[]
 }
 
 model Member {
-  id                  String       @id @default(cuid())
-  membershipNumber    String       @unique
+  id                         String       @id @default(cuid())
+  membershipNumber           String       @unique
   // firstName/middleName/lastName are the fields of record, entered and edited directly.
   // fullName is maintained by the application (never a raw form input) as their concatenation,
   // kept purely so search/sort/display call sites don't need to know about the three-part split.
-  firstName           String
-  middleName          String?
-  lastName             String
-  fullName            String
-  gender              Gender
-  houseAddress        String
-  region              Region
-  nextOfKinName       String
-  nextOfKinAddress    String
-  nextOfKinPhone      String
+  firstName                  String
+  middleName                 String?
+  lastName                   String
+  fullName                   String
+  gender                     Gender
+  houseAddress               String
+  region                     Region
+  nextOfKinName              String
+  nextOfKinAddress           String
+  nextOfKinPhone             String
   // EMPLOYEE (default) vs EXTERNAL — see MemberType. Existing/imported rows with no explicit
   // type default to EMPLOYEE to preserve current payroll-deduction behavior.
-  memberType          MemberType   @default(EMPLOYEE)
-  department          String?
-  employeeNumber      String?
-  dateJoined           DateTime
-  monthlyContribution Decimal      @db.Decimal(14, 2)
-  phone               String?
-  email               String?
-  status              MemberStatus @default(ACTIVE)
+  memberType                 MemberType   @default(EMPLOYEE)
+  department                 String?
+  employeeNumber             String?
+  dateJoined                 DateTime
+  monthlyContribution        Decimal      @db.Decimal(14, 2)
+  phone                      String?
+  email                      String?
+  status                     MemberStatus @default(ACTIVE)
   // Carried-forward opening balances for members migrated from manual records.
-  openingSavingsBalance Decimal    @default(0) @db.Decimal(14, 2)
-  openingLoanBalance    Decimal    @default(0) @db.Decimal(14, 2)
+  openingSavingsBalance      Decimal      @default(0) @db.Decimal(14, 2)
+  openingLoanBalance         Decimal      @default(0) @db.Decimal(14, 2)
+  // Share capital — distinct from ordinary savings (openingSavingsBalance/Contribution) and from
+  // refundable deposits. Tracked the same way: an opening balance here plus a running
+  // ShareCapitalContribution ledger below.
+  openingShareCapitalBalance Decimal      @default(0) @db.Decimal(14, 2)
   // Bank details — used for loan disbursement payments and (later) dividend payouts.
-  bankName            String?
-  bankAccountNumber   String?
-  bankAccountName     String?
-  createdAt           DateTime     @default(now())
-  updatedAt           DateTime     @updatedAt
+  bankName                   String?
+  bankAccountNumber          String?
+  bankAccountName            String?
+  createdAt                  DateTime     @default(now())
+  updatedAt                  DateTime     @updatedAt
 
-  user                User?
-  contributions       Contribution[]
-  loans               Loan[]
-  productSales        ProductSale[]
-  paymentClaims       PaymentClaim[]
-  dividendAllocations DividendAllocation[]
+  user                      User?
+  contributions             Contribution[]
+  shareCapitalContributions ShareCapitalContribution[]
+  loans                     Loan[]
+  productSales              ProductSale[]
+  paymentClaims             PaymentClaim[]
+  dividendAllocations       DividendAllocation[]
+  dividendClaims            DividendClaim[]
+  complaints                Complaint[]
 
   @@index([status])
   @@index([region])
 }
 
 model Contribution {
-  id        String   @id @default(cuid())
+  id        String             @id @default(cuid())
   memberId  String
-  member    Member   @relation(fields: [memberId], references: [id])
-  month     DateTime @db.Date
-  amount    Decimal  @db.Decimal(14, 2)
-  createdAt DateTime @default(now())
+  member    Member             @relation(fields: [memberId], references: [id])
+  month     DateTime           @db.Date
+  amount    Decimal            @db.Decimal(14, 2)
+  // Defaults to PAYROLL on backfill, matching how essentially every pre-existing row was
+  // actually created (via schedule.ts's monthly posting) — see the ContributionSource comment.
+  source    ContributionSource @default(PAYROLL)
+  createdAt DateTime           @default(now())
+
+  @@unique([memberId, month])
+  @@index([month])
+}
+
+// Mirrors Contribution exactly, for the same reason (a running per-member, per-month ledger) —
+// but for share capital, a distinct concept from ordinary savings (see Member.openingShareCapitalBalance).
+// Entered manually since there's no payroll-posting workflow for this the way Contribution has.
+model ShareCapitalContribution {
+  id           String   @id @default(cuid())
+  memberId     String
+  member       Member   @relation(fields: [memberId], references: [id])
+  month        DateTime @db.Date
+  amount       Decimal  @db.Decimal(14, 2)
+  recordedById String
+  createdAt    DateTime @default(now())
 
   @@unique([memberId, month])
   @@index([month])
 }
 
 model Loan {
-  id                 String        @id @default(cuid())
-  memberId           String
-  member             Member        @relation(fields: [memberId], references: [id])
-  loanAmount         Decimal       @db.Decimal(14, 2)
-  interestRate       Decimal       @db.Decimal(6, 3)
-  repaymentType      RepaymentType @default(FLAT)
-  durationMonths     Int
-  startMonth         DateTime      @db.Date
-  endMonth           DateTime      @db.Date
-  totalInterest      Decimal       @db.Decimal(14, 2)
-  totalRepayment     Decimal       @db.Decimal(14, 2)
-  monthlyRepayment   Decimal       @db.Decimal(14, 2)
-  outstandingBalance Decimal       @db.Decimal(14, 2)
-  status             LoanStatus    @default(ACTIVE)
-  suspendedFrom      DateTime?     @db.Date
-  suspendedUntil     DateTime?     @db.Date
+  id                     String        @id @default(cuid())
+  memberId               String
+  member                 Member        @relation(fields: [memberId], references: [id])
+  loanAmount             Decimal       @db.Decimal(14, 2)
+  interestRate           Decimal       @db.Decimal(6, 3)
+  repaymentType          RepaymentType @default(FLAT)
+  durationMonths         Int
+  startMonth             DateTime      @db.Date
+  endMonth               DateTime      @db.Date
+  totalInterest          Decimal       @db.Decimal(14, 2)
+  totalRepayment         Decimal       @db.Decimal(14, 2)
+  monthlyRepayment       Decimal       @db.Decimal(14, 2)
+  outstandingBalance     Decimal       @db.Decimal(14, 2)
+  status                 LoanStatus    @default(ACTIVE)
+  suspendedFrom          DateTime?     @db.Date
+  suspendedUntil         DateTime?     @db.Date
   // Counts calendar months deferred by a suspension window but not yet billed. Each time the
   // deduction schedule skips this loan for a suspended month, this increments by one; each time
   // an installment is actually billed while this is above zero, a 10% deferment penalty is added
   // to that one installment and this decrements by one — so the penalty lands on exactly the
   // installments that were pushed out by the deferment, not on every future payment.
-  deferredInstallments Int         @default(0)
-  note               String?
+  deferredInstallments   Int           @default(0)
+  note                   String?
   // Approval workflow: a member-submitted request starts PENDING with requestedById set;
   // an Admin/Treasurer sign-off (approvedById/approvedAt) moves it to ACTIVE, or REJECTED
   // with a reason. A loan created directly by staff can skip straight to ACTIVE.
-  requestedById      String?
-  approvedById       String?
-  approvedAt         DateTime?
-  rejectionReason    String?
+  requestedById          String?
+  approvedById           String?
+  approvedAt             DateTime?
+  rejectionReason        String?
   // Set when the loan amount exceeds the standard 150%-of-savings eligibility cap and the
   // requester explicitly asked for an exception, with a reason. Exception loans always require
   // PENDING review by an Admin specifically — never auto-approved, even if an Admin requested it.
-  isExceptionRequest Boolean       @default(false)
-  exceptionReason    String?
+  isExceptionRequest     Boolean       @default(false)
+  exceptionReason        String?
   // Restructuring: the old loan is frozen at status RESTRUCTURED (no more repayments collected
   // against it) and its remaining outstandingBalance becomes the new loan's principal under new
   // terms. At most one link in each direction, enforced by the @unique on restructuredFromLoanId.
-  restructuredFromLoanId String?  @unique
-  restructuredFromLoan   Loan?    @relation("LoanRestructure", fields: [restructuredFromLoanId], references: [id])
-  restructuredIntoLoan   Loan?    @relation("LoanRestructure")
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  restructuredFromLoanId String?       @unique
+  restructuredFromLoan   Loan?         @relation("LoanRestructure", fields: [restructuredFromLoanId], references: [id])
+  restructuredIntoLoan   Loan?         @relation("LoanRestructure")
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
 
   repayments    LoanRepayment[]
   paymentClaims PaymentClaim[]
@@ -235,26 +278,26 @@ model Loan {
 }
 
 model LoanRepayment {
-  id           String          @id @default(cuid())
-  loanId       String
-  loan         Loan            @relation(fields: [loanId], references: [id])
-  month        DateTime        @db.Date
-  amount       Decimal         @db.Decimal(14, 2)
-  principal    Decimal         @db.Decimal(14, 2)
-  interest     Decimal         @db.Decimal(14, 2)
+  id            String          @id @default(cuid())
+  loanId        String
+  loan          Loan            @relation(fields: [loanId], references: [id])
+  month         DateTime        @db.Date
+  amount        Decimal         @db.Decimal(14, 2)
+  principal     Decimal         @db.Decimal(14, 2)
+  interest      Decimal         @db.Decimal(14, 2)
   // 10% deferment penalty charged on an installment that was previously pushed out by a
   // suspension — already included in `amount`, broken out here so reports can show loan-granted,
   // interest and penalty charges separately instead of lumped together.
-  penaltyAmount Decimal        @default(0) @db.Decimal(14, 2)
-  balanceAfter Decimal         @db.Decimal(14, 2)
+  penaltyAmount Decimal         @default(0) @db.Decimal(14, 2)
+  balanceAfter  Decimal         @db.Decimal(14, 2)
   // PAYROLL rows come from posting the monthly deduction schedule (one per loan per month,
   // enforced by application logic rather than a DB constraint — see source-scoped lookups in
   // schedule.ts). MANUAL rows are lump-sum / early repayments recorded directly against the
   // loan (e.g. from a confirmed PaymentClaim) and can occur any number of times in a month.
-  source       RepaymentSource @default(PAYROLL)
-  reference    String?
-  recordedById String?
-  createdAt    DateTime        @default(now())
+  source        RepaymentSource @default(PAYROLL)
+  reference     String?
+  recordedById  String?
+  createdAt     DateTime        @default(now())
 
   @@index([loanId, month])
   @@index([month])
@@ -319,14 +362,14 @@ model ProductRepayment {
 // One row per month once the deduction schedule for that month has been posted to payroll.
 // Prevents re-posting the same month twice and records who posted it.
 model DeductionScheduleRun {
-  id         String   @id @default(cuid())
-  month      DateTime @unique @db.Date
-  postedById String
-  postedAt   DateTime @default(now())
-  memberCount Int
-  totalSavings Decimal @db.Decimal(14, 2)
-  totalLoanRepayment Decimal @db.Decimal(14, 2)
-  totalDeduction Decimal @db.Decimal(14, 2)
+  id                 String   @id @default(cuid())
+  month              DateTime @unique @db.Date
+  postedById         String
+  postedAt           DateTime @default(now())
+  memberCount        Int
+  totalSavings       Decimal  @db.Decimal(14, 2)
+  totalLoanRepayment Decimal  @db.Decimal(14, 2)
+  totalDeduction     Decimal  @db.Decimal(14, 2)
 }
 
 // Audit trail for bulk opening-balance uploads (savings/loan balances brought forward from
@@ -390,18 +433,18 @@ model AuditLog {
 // statement before it's credited. Confirming a LOAN claim creates a MANUAL LoanRepayment;
 // confirming a SAVINGS claim creates/increases that month's Contribution.
 model PaymentClaim {
-  id              String              @id @default(cuid())
+  id              String             @id @default(cuid())
   memberId        String
-  member          Member              @relation(fields: [memberId], references: [id])
+  member          Member             @relation(fields: [memberId], references: [id])
   target          PaymentTarget
   loanId          String?
-  loan            Loan?               @relation(fields: [loanId], references: [id])
-  amount          Decimal             @db.Decimal(14, 2)
-  paidOn          DateTime            @db.Date
+  loan            Loan?              @relation(fields: [loanId], references: [id])
+  amount          Decimal            @db.Decimal(14, 2)
+  paidOn          DateTime           @db.Date
   reference       String
   note            String?
-  status          PaymentClaimStatus  @default(PENDING)
-  submittedAt     DateTime            @default(now())
+  status          PaymentClaimStatus @default(PENDING)
+  submittedAt     DateTime           @default(now())
   reviewedById    String?
   reviewedAt      DateTime?
   rejectionReason String?
@@ -413,28 +456,46 @@ model PaymentClaim {
 // Single-row table of cooperative-wide policy settings. There is exactly one row, fetched via
 // getOrCreateSettings() in lib/services/settings.ts rather than a fixed known id.
 model CooperativeSettings {
-  id                        String   @id @default(cuid())
-  orgName                   String   @default("Staff Cooperative")
-  logoUrl                   String?
-  currencySymbol            String   @default("₦")
-  loanEligibilityMultiplier Decimal  @default(1.5) @db.Decimal(5, 2)
+  id                                String   @id @default(cuid())
+  orgName                           String   @default("Staff Cooperative")
+  logoUrl                           String?
+  currencySymbol                    String   @default("₦")
+  loanEligibilityMultiplier         Decimal  @default(1.5) @db.Decimal(5, 2)
   // Product Sales run as a seasonal campaign (e.g. the festive period), not year-round. While
   // closed, neither a member's purchase request nor a staff-created sale can go through — an
   // Admin opens the window manually when a sales period starts and closes it when it ends.
-  productSalesOpen          Boolean  @default(true)
+  productSalesOpen                  Boolean  @default(true)
   // Surplus appropriation policy — how a declared year-end surplus is split. The five rates
   // below must sum to 1 (validated in the service layer, not the DB) before they can be saved.
   // Defaults match the cooperative's long-standing policy at the time this feature was built.
-  reserveFundRate        Decimal @default(0.25) @db.Decimal(5, 4)
-  educationFundRate      Decimal @default(0.025) @db.Decimal(5, 4)
-  dividendRate           Decimal @default(0.50) @db.Decimal(5, 4)
-  honorariumRate         Decimal @default(0.05) @db.Decimal(5, 4)
-  meetingExpensesRate    Decimal @default(0.175) @db.Decimal(5, 4)
+  reserveFundRate                   Decimal  @default(0.25) @db.Decimal(5, 4)
+  educationFundRate                 Decimal  @default(0.025) @db.Decimal(5, 4)
+  dividendRate                      Decimal  @default(0.50) @db.Decimal(5, 4)
+  honorariumRate                    Decimal  @default(0.05) @db.Decimal(5, 4)
+  meetingExpensesRate               Decimal  @default(0.175) @db.Decimal(5, 4)
   // How the dividend pool itself splits between the two eligibility bases — must sum to 1.
-  dividendSavingsRatio   Decimal @default(0.60) @db.Decimal(5, 4)
-  dividendRepaymentRatio Decimal @default(0.40) @db.Decimal(5, 4)
-  updatedById               String?
-  updatedAt                 DateTime @updatedAt
+  dividendSavingsRatio              Decimal  @default(0.60) @db.Decimal(5, 4)
+  dividendRepaymentRatio            Decimal  @default(0.40) @db.Decimal(5, 4)
+  // One-time Reserve/Education fund balances carried forward from before this cooperative
+  // adopted coopms — set once, for whichever year the financial-statements feature goes live,
+  // and never touched again. Every later year's closing fund balance is this plus the sum of
+  // that fund's amount across every APPROVED SurplusDeclaration since.
+  legacyReserveFundOpeningBalance   Decimal  @default(0) @db.Decimal(14, 2)
+  legacyEducationFundOpeningBalance Decimal  @default(0) @db.Decimal(14, 2)
+  // Org-wide default dividend distribution method — snapshotted onto each SurplusDeclaration at
+  // the moment it's drafted (see declareOrRecomputeDraft() in dividends.ts), so changing this
+  // later never alters an already-drafted/approved declaration's own workflow.
+  dividendDistributionMethod        DividendDistributionMethod @default(CLAIM_BASED)
+  updatedById                       String?
+  updatedAt                         DateTime @updatedAt
+}
+
+// CLAIM_BASED: members claim their own declared dividend (the original, fully-built workflow).
+// AUTOMATIC_BANK: no claim action or deadline — the cooperative pays every eligible member
+// directly, via the same staff-verified bank-payment pipeline minus the member's own claim step.
+enum DividendDistributionMethod {
+  CLAIM_BASED
+  AUTOMATIC_BANK
 }
 
 // A preset loan configuration (e.g. "Emergency Loan — 12% / 6mo") the loan-creation form can
@@ -473,17 +534,25 @@ model PasswordResetToken {
 // never silently rewrites a past year's declaration. While DRAFT, re-declaring the same year
 // recomputes it from scratch (old allocations replaced); once APPROVED it is locked.
 model SurplusDeclaration {
-  id              String            @id @default(cuid())
-  year            Int               @unique
-  declaredSurplus Decimal           @db.Decimal(14, 2)
+  id              String  @id @default(cuid())
+  year            Int     @unique
+  declaredSurplus Decimal @db.Decimal(14, 2)
 
-  reserveFundRate        Decimal @db.Decimal(5, 4)
-  educationFundRate      Decimal @db.Decimal(5, 4)
-  dividendRate           Decimal @db.Decimal(5, 4)
-  honorariumRate         Decimal @db.Decimal(5, 4)
-  meetingExpensesRate    Decimal @db.Decimal(5, 4)
-  dividendSavingsRatio   Decimal @db.Decimal(5, 4)
-  dividendRepaymentRatio Decimal @db.Decimal(5, 4)
+  reserveFundRate        Decimal  @db.Decimal(5, 4)
+  educationFundRate      Decimal  @db.Decimal(5, 4)
+  dividendRate           Decimal  @db.Decimal(5, 4)
+  honorariumRate         Decimal  @db.Decimal(5, 4)
+  meetingExpensesRate    Decimal  @db.Decimal(5, 4)
+  // Nullable from here down: these are the OLD fixed-2-scenario pool fields. A declaration
+  // computed under the new flexible scenario engine (see DividendAllocationScenario below)
+  // leaves them null and uses DividendScenarioSnapshot instead; existing historical rows keep
+  // their values untouched and unreinterpreted.
+  dividendSavingsRatio   Decimal? @db.Decimal(5, 4)
+  dividendRepaymentRatio Decimal? @db.Decimal(5, 4)
+
+  // Snapshot of CooperativeSettings.dividendDistributionMethod at the moment this declaration was
+  // drafted — see that field's own comment. Governs how approveDeclaration() below creates claims.
+  distributionMethod DividendDistributionMethod @default(CLAIM_BASED)
 
   reserveFundAmount     Decimal @db.Decimal(14, 2)
   educationFundAmount   Decimal @db.Decimal(14, 2)
@@ -491,14 +560,28 @@ model SurplusDeclaration {
   honorariumAmount      Decimal @db.Decimal(14, 2)
   meetingExpensesAmount Decimal @db.Decimal(14, 2)
 
-  dividendSavingsPool     Decimal @db.Decimal(14, 2)
-  dividendRepaymentPool   Decimal @db.Decimal(14, 2)
-  totalEligibleSavings    Decimal @db.Decimal(14, 2)
-  totalEligibleRepayments Decimal @db.Decimal(14, 2)
+  dividendSavingsPool      Decimal? @db.Decimal(14, 2)
+  dividendRepaymentPool    Decimal? @db.Decimal(14, 2)
+  totalEligibleSavings     Decimal? @db.Decimal(14, 2)
+  totalEligibleRepayments  Decimal? @db.Decimal(14, 2)
   // Sum of per-member repayment dividends can fall short of dividendRepaymentPool when
   // totalEligibleRepayments is 0 (nobody repaid anything that year) — the shortfall stays here
   // rather than being silently dropped or force-distributed on some other basis.
-  unallocatedRepaymentPool Decimal @db.Decimal(14, 2)
+  unallocatedRepaymentPool Decimal? @db.Decimal(14, 2)
+
+  // Set when the declaration is approved — the deadline by which members must claim, and an
+  // optional 3-stage reminder cadence (days before the deadline). All null for declarations
+  // approved before this feature existed.
+  claimDeadline      DateTime?
+  reminderStage1Days Int?
+  reminderStage2Days Int?
+  reminderStage3Days Int?
+
+  // Set the one time every claim under this declaration reaches a terminal status (paid,
+  // reinvested, expired-to-savings, or cancelled) and Admins are notified it's ready for a
+  // final reconciliation review — guards maybeNotifyReconciliationNeeded() in
+  // dividendPayments.ts against firing more than once.
+  reconciliationNotifiedAt DateTime?
 
   status       DeclarationStatus @default(DRAFT)
   declaredById String
@@ -507,7 +590,9 @@ model SurplusDeclaration {
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
 
-  allocations DividendAllocation[]
+  allocations       DividendAllocation[]
+  scenarioSnapshots DividendScenarioSnapshot[]
+  claims            DividendClaim[]
 
   @@index([status])
 }
@@ -520,14 +605,495 @@ model DividendAllocation {
   declaration        SurplusDeclaration @relation(fields: [declarationId], references: [id], onDelete: Cascade)
   memberId           String
   member             Member             @relation(fields: [memberId], references: [id])
-  eligibleSavings    Decimal            @db.Decimal(14, 2)
-  eligibleRepayments Decimal            @db.Decimal(14, 2)
-  savingsDividend    Decimal            @db.Decimal(14, 2)
-  repaymentDividend  Decimal            @db.Decimal(14, 2)
+  // Nullable: populated only for OLD-shape (fixed savings/repayment) declarations. A new-shape
+  // declaration leaves these null and uses the scenarioAllocations relation below instead.
+  eligibleSavings    Decimal?           @db.Decimal(14, 2)
+  eligibleRepayments Decimal?           @db.Decimal(14, 2)
+  savingsDividend    Decimal?           @db.Decimal(14, 2)
+  repaymentDividend  Decimal?           @db.Decimal(14, 2)
   totalDividend      Decimal            @db.Decimal(14, 2)
   createdAt          DateTime           @default(now())
+
+  scenarioAllocations DividendScenarioAllocation[]
 
   @@unique([declarationId, memberId])
   @@index([declarationId])
   @@index([memberId])
+}
+
+// Standing configuration for how the dividend pool is split among members — an open-ended list
+// (not fixed to savings/loan-repayment) so a cooperative can add further bases without a code
+// change. Migration seeds exactly the two scenarios already in production use (SAVINGS 60%,
+// LOAN_REPAYMENT 40%, both *_TOTAL basis) so behavior is unchanged until an Admin edits this.
+enum DividendCalculationBasis {
+  SAVINGS_AVERAGE
+  SAVINGS_TOTAL
+  SAVINGS_MONTHLY_AVG
+  SAVINGS_CLOSING
+  LOAN_REPAYMENT_PRINCIPAL
+  LOAN_REPAYMENT_INTEREST
+  LOAN_REPAYMENT_TOTAL
+  SHARE_CAPITAL_AVERAGE
+  SHARE_CAPITAL_TOTAL
+  SHARE_CAPITAL_MONTHLY_AVG
+  SHARE_CAPITAL_CLOSING
+}
+
+enum InactiveMemberTreatment {
+  INCLUDE
+  EXCLUDE
+}
+
+enum NewJoinerTreatment {
+  PRORATE
+  FULL
+  EXCLUDE
+}
+
+model DividendAllocationScenario {
+  id                      String                   @id @default(cuid())
+  key                     String                   @unique
+  label                   String
+  isActive                Boolean                  @default(true)
+  percentage              Decimal                  @db.Decimal(5, 4)
+  calculationBasis        DividendCalculationBasis
+  minQualifyingBalance    Decimal?                 @db.Decimal(14, 2)
+  inactiveMemberTreatment InactiveMemberTreatment  @default(EXCLUDE)
+  newJoinerTreatment      NewJoinerTreatment       @default(PRORATE)
+  sortOrder               Int                      @default(0)
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+
+  @@index([isActive])
+}
+
+// One row per active scenario at the moment a new-shape declaration was computed — the
+// snapshot-the-policy-at-computation-time pattern SurplusDeclaration's rate columns already use,
+// so a later edit to DividendAllocationScenario never silently rewrites a past declaration.
+model DividendScenarioSnapshot {
+  id                 String                   @id @default(cuid())
+  declarationId      String
+  declaration        SurplusDeclaration       @relation(fields: [declarationId], references: [id], onDelete: Cascade)
+  scenarioKey        String
+  label              String
+  calculationBasis   DividendCalculationBasis
+  percentage         Decimal                  @db.Decimal(5, 4)
+  poolAmount         Decimal                  @db.Decimal(14, 2)
+  totalEligibleBasis Decimal                  @db.Decimal(14, 2)
+  unallocatedPool    Decimal                  @db.Decimal(14, 2)
+  createdAt          DateTime                 @default(now())
+
+  @@unique([declarationId, scenarioKey])
+  @@index([declarationId])
+}
+
+// A member's computed share within one scenario of one declaration — only used by new-shape
+// declarations (see DividendAllocation's nullable legacy columns above).
+model DividendScenarioAllocation {
+  id                 String             @id @default(cuid())
+  allocationId       String
+  allocation         DividendAllocation @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  scenarioKey        String
+  label              String
+  eligibleBasisValue Decimal            @db.Decimal(14, 2)
+  allocatedAmount    Decimal            @db.Decimal(14, 2)
+
+  @@unique([allocationId, scenarioKey])
+  @@index([allocationId])
+}
+
+enum DividendClaimStatus {
+  AWAITING_CLAIM
+  CLAIMED
+  PENDING_VERIFICATION
+  APPROVED_FOR_PAYMENT
+  PAYMENT_PROCESSING
+  PAID
+  REINVESTED
+  EXPIRED_REINVESTED
+  CANCELLED
+  DISPUTED
+  // Claim-based method, going forward from this feature: an AWAITING_CLAIM claim past its
+  // deadline lands here instead of auto-reinvesting (see EXPIRED_REINVESTED above, kept for
+  // historical rows) — no money moves; it sits on an admin review list as an outstanding
+  // liability until extendClaimDeadline() reopens it or staff otherwise resolve it.
+  EXPIRED_UNCLAIMED
+  // Automatic-payment method only: the member had no (or incomplete) bank details on file when
+  // their declaration was approved, so no payment claim could be created in a payable state.
+  // Excluded from the executable payment batch until recheckBankDetails() clears it.
+  MISSING_BANK_DETAILS
+}
+
+enum DividendPaymentMethod {
+  BANK
+  REINVEST
+}
+
+// One row per member per declaration with totalDividend > 0, auto-created the moment a
+// declaration is approved. Separates "declared" from "claimed" from "paid" per the spec's own
+// core requirement — a member claiming X does not mean the cooperative has paid X yet.
+model DividendClaim {
+  id                     String                 @id @default(cuid())
+  declarationId          String
+  declaration            SurplusDeclaration     @relation(fields: [declarationId], references: [id], onDelete: Cascade)
+  memberId               String
+  member                 Member                 @relation(fields: [memberId], references: [id])
+  status                 DividendClaimStatus    @default(AWAITING_CLAIM)
+  // Nullable: automatic-payment-method claims have no claim deadline at all (set only for
+  // CLAIM_BASED declarations — see SurplusDeclaration.distributionMethod).
+  claimDeadline          DateTime?
+  paymentMethod          DividendPaymentMethod?
+  // Snapshot of bank details at claim time (defaulted from Member's own fields, editable) — never
+  // overwrites the member's profile; a later profile change doesn't retroactively alter a claim.
+  bankName               String?
+  bankAccountNumber      String?
+  bankAccountName        String?
+  // Staff sign-off that the bank details above were independently checked (no automated
+  // account-resolution integration exists) — gates approveForPayment() for BANK claims, same
+  // "snapshot the actor" shape as approvedById/processedById below.
+  bankVerifiedAt         DateTime?
+  bankVerifiedById       String?
+  bankVerifiedByName     String?
+  claimReference         String?                @unique
+  claimedAt              DateTime?
+  paymentReference       String?
+  paymentDate            DateTime?
+  // Separation-of-duties snapshot: whoever approved the claim for payment, captured at that
+  // moment (same "snapshot the actor" shape as processedById below) — markProcessed() checks
+  // this against the current actor and refuses a self-approved-then-self-processed payment.
+  approvedById           String?
+  approvedByName         String?
+  processedById          String?
+  proofOfPaymentNote     String?
+  // Optional attached receipt/screenshot, stored directly in Postgres (no cloud object storage
+  // is configured for this project) — kept small by the service-layer size/type check in
+  // markProcessed(), not by the database itself.
+  proofOfPaymentFileName String?
+  proofOfPaymentMimeType String?
+  proofOfPaymentData     Bytes?
+  disputeNote            String?
+  // Admin-only, terminal: snapshot of who cancelled the claim and why (same "snapshot the actor"
+  // shape as approvedById/bankVerifiedById above) — see cancelClaim() in dividendPayments.ts.
+  cancelledAt            DateTime?
+  cancelledById          String?
+  cancelledByName        String?
+  cancelReason           String?
+  // Idempotency guard for the staff-triggered reminder/expiry sweep (no cron infra exists — see
+  // dividendReminders.ts) — counts how many of the configured reminder stages have fired so a
+  // re-run never resends a reminder already sent.
+  remindersSent          Int                    @default(0)
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+
+  @@unique([declarationId, memberId])
+  @@index([declarationId])
+  @@index([memberId])
+  @@index([status])
+}
+
+enum NotificationCategory {
+  DIVIDEND_DECLARED
+  DIVIDEND_CLAIM_REMINDER
+  DIVIDEND_CLAIM_CONFIRMATION
+  DIVIDEND_PAYMENT_PROCESSING
+  DIVIDEND_PAYMENT_CONFIRMATION
+  DIVIDEND_REINVESTMENT
+  DIVIDEND_APPROVAL_NEEDED
+  DIVIDEND_PAYMENT_PENDING_STAFF
+  DIVIDEND_PAYMENT_FAILED
+  DIVIDEND_RECONCILIATION_NEEDED
+  DIVIDEND_CLAIM_CANCELLED
+  DIVIDEND_SWEEP_SUMMARY
+  COMPLAINT_NOTE_ADDED
+  COMPLAINT_ESCALATED
+  COMPLAINT_RESOLVED
+}
+
+// In-app only (no email/SMS provider is configured) — a bell/inbox in the UI the user already
+// logs into, following the existing "refresh on navigation" model rather than inventing live-push.
+model NotificationEvent {
+  id        String               @id @default(cuid())
+  userId    String
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  NotificationCategory
+  title     String
+  body      String
+  linkHref  String?
+  readAt    DateTime?
+  createdAt DateTime             @default(now())
+
+  @@index([userId, readAt])
+  @@index([createdAt])
+}
+
+enum FinancialYearCloseStatus {
+  DRAFT
+  APPROVED
+}
+
+// One named bank account the cooperative itself holds (not a member's account) — a small
+// reference table, like LoanProduct, since the number of accounts can change over time.
+model BankAccount {
+  id       String  @id @default(cuid())
+  name     String
+  isActive Boolean @default(true)
+
+  balances BankAccountBalance[]
+
+  @@index([isActive])
+}
+
+// A bank account's balance as at one fiscal year's close — manually entered by the Treasurer,
+// since coopms doesn't track the cooperative's own cash transactions, only members' flows.
+model BankAccountBalance {
+  id            String      @id @default(cuid())
+  bankAccountId String
+  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
+  year          Int
+  balance       Decimal     @db.Decimal(14, 2)
+  recordedById  String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([bankAccountId, year])
+  @@index([year])
+}
+
+// A named operating expense for one fiscal year (union dues, EOY gifts, bank charges, etc.) —
+// a real growing list, entered manually since coopms has no expense-tracking workflow yet.
+model Expense {
+  id           String   @id @default(cuid())
+  year         Int
+  label        String
+  amount       Decimal  @db.Decimal(14, 2)
+  recordedById String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([year])
+}
+
+// One fiscal year's manually-entered financial-close inputs — the handful of figures that have
+// no live source anywhere in coopms (a wholesale trading operation distinct from ProductSale,
+// and a "land" sub-scheme tracked by the cooperative's own accountant only as lump totals, with
+// no per-member breakdown even in their own records). Everything else the four statements need
+// (loan/sales interest, members' savings, outstanding balances, the dividend appropriation split)
+// is read live from existing tables.
+model FinancialYearClose {
+  id   String @id @default(cuid())
+  year Int    @unique
+
+  // Trading Account — HALOGEN's own wholesale buy/sell operation, not member credit sales.
+  salesOfCommodities     Decimal @default(0) @db.Decimal(14, 2)
+  purchasesOfCommodities Decimal @default(0) @db.Decimal(14, 2)
+  closingStock           Decimal @default(0) @db.Decimal(14, 2)
+
+  // "Land" sub-scheme — lump totals only; no per-member ledger exists for this anywhere.
+  landLoanBalance    Decimal @default(0) @db.Decimal(14, 2)
+  landInterestIncome Decimal @default(0) @db.Decimal(14, 2)
+  landDepositBalance Decimal @default(0) @db.Decimal(14, 2)
+
+  // Two more lump totals the real template carries that have no per-member or live source
+  // either — a small "ex" loan balance outside the normal per-member loan book, and a members'
+  // special-savings balance distinct from the ordinary savings Contribution already tracks.
+  otherLoanBalance             Decimal @default(0) @db.Decimal(14, 2)
+  membersSpecialSavingsBalance Decimal @default(0) @db.Decimal(14, 2)
+
+  // Prior-year comparative override — used only when year-1 has no FinancialYearClose of its
+  // own in the system yet (the real bootstrapping case: the first year this feature is used,
+  // last year's closing figures must be typed in once; every year after, they're derived).
+  priorYearSavingsOpening     Decimal? @db.Decimal(14, 2)
+  priorYearSavingsEnd         Decimal? @db.Decimal(14, 2)
+  priorYearSavingsWithdrawals Decimal? @db.Decimal(14, 2)
+  priorYearLoansOpening       Decimal? @db.Decimal(14, 2)
+  priorYearLoansGranted       Decimal? @db.Decimal(14, 2)
+  priorYearLoansEnd           Decimal? @db.Decimal(14, 2)
+
+  status     FinancialYearCloseStatus @default(DRAFT)
+  closedById String
+  closedAt   DateTime?
+  createdAt  DateTime                 @default(now())
+  updatedAt  DateTime                 @updatedAt
+
+  @@index([status])
+}
+
+enum DepreciationMethod {
+  STRAIGHT_LINE
+  REDUCING_BALANCE
+}
+
+enum FixedAssetStatus {
+  ACTIVE
+  DISPOSED
+}
+
+// A fixed asset register, computed live like everything else in financials.ts — no stored
+// depreciation schedule or year-close snapshot. Straight-line needs usefulLifeYears; reducing
+// balance needs depreciationRatePercent; exactly one of the two is set, enforced in the service.
+// Acquisition and disposal each post a balanced entry to the Account/JournalEntry ledger below —
+// a parallel, additive audit record of where the asset's funding came from (or where disposal
+// proceeds went); the Statement of Financial Position and Profit or Loss keep reading this
+// register live and never read the ledger, so nothing here risks double-counting.
+model FixedAsset {
+  id                      String             @id @default(cuid())
+  label                   String
+  category                String?
+  acquisitionDate         DateTime
+  cost                    Decimal            @db.Decimal(14, 2)
+  salvageValue            Decimal            @default(0) @db.Decimal(14, 2)
+  depreciationMethod      DepreciationMethod
+  usefulLifeYears         Int?
+  depreciationRatePercent Decimal?           @db.Decimal(5, 2)
+  status                  FixedAssetStatus   @default(ACTIVE)
+  fundingSourceAccountId  String?
+  fundingSourceAccount    Account?           @relation("FixedAssetFundingSource", fields: [fundingSourceAccountId], references: [id])
+  fundingSourceNote       String?
+  acquisitionJournalEntryId String?
+  acquisitionJournalEntry JournalEntry?      @relation("FixedAssetAcquisition", fields: [acquisitionJournalEntryId], references: [id])
+  disposalDate            DateTime?
+  disposalProceeds        Decimal?           @db.Decimal(14, 2)
+  disposalJournalEntryId  String?
+  disposalJournalEntry    JournalEntry?      @relation("FixedAssetDisposal", fields: [disposalJournalEntryId], references: [id])
+  createdById             String
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  @@index([acquisitionDate])
+  @@index([status])
+}
+
+enum ComplaintStatus {
+  OPEN
+  ESCALATED
+  RESOLVED
+}
+
+// Module 6. No parallel status history table beyond the notes trail below — status itself plus
+// escalatedAt/resolvedAt is enough to know where a complaint stands; ComplaintNote carries why.
+model Complaint {
+  id            String          @id @default(cuid())
+  memberId      String
+  member        Member          @relation(fields: [memberId], references: [id])
+  subject       String
+  description   String
+  status        ComplaintStatus @default(OPEN)
+  escalatedAt   DateTime?
+  escalatedById String?
+  resolvedAt    DateTime?
+  resolvedById  String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  notes         ComplaintNote[]
+
+  @@index([status])
+  @@index([memberId])
+}
+
+// Append-only handling trail — never edited or deleted, same convention as AuditLog.
+model ComplaintNote {
+  id          String    @id @default(cuid())
+  complaintId String
+  complaint   Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  authorId    String
+  authorName  String
+  body        String
+  createdAt   DateTime  @default(now())
+
+  @@index([complaintId])
+}
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+// A parallel, additive ledger — coopms's existing Trial Balance/Profit or Loss/Statement of
+// Financial Position stay exactly as they are, computed live as before. This chart of accounts
+// and the journal entries below exist mostly for manual bookkeeping not otherwise modeled (misc
+// income/expense, adjustments, corrections) — the one exception is FixedAsset acquisition/
+// disposal, which posts here automatically as a parallel, additive audit record. Either way, the
+// four live-computed statements never read from here, so nothing posted here can double-count.
+model Account {
+  id                String             @id @default(cuid())
+  code              String             @unique
+  name              String
+  type              AccountType
+  isActive          Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  lines             JournalEntryLine[]
+  fundingForAssets  FixedAsset[]       @relation("FixedAssetFundingSource")
+
+  @@index([type])
+}
+
+// Immutable once posted by design — no edit path, not even for Admin. A mistake is corrected
+// with a reversing entry, never by mutating history; voiding only sets the three void* fields
+// below and never touches lines, so the audit trail is always complete either way.
+model JournalEntry {
+  id                     String             @id @default(cuid())
+  entryDate              DateTime           @db.Date
+  reference              String?
+  memo                   String
+  postedById             String
+  postedByName           String
+  voidedAt               DateTime?
+  voidedById             String?
+  voidReason             String?
+  createdAt              DateTime           @default(now())
+  lines                  JournalEntryLine[]
+  fixedAssetAcquisitions FixedAsset[]       @relation("FixedAssetAcquisition")
+  fixedAssetDisposals    FixedAsset[]       @relation("FixedAssetDisposal")
+
+  @@index([entryDate])
+}
+
+model JournalEntryLine {
+  id             String       @id @default(cuid())
+  journalEntryId String
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  accountId      String
+  account        Account      @relation(fields: [accountId], references: [id])
+  debit          Decimal      @default(0) @db.Decimal(14, 2)
+  credit         Decimal      @default(0) @db.Decimal(14, 2)
+
+  @@index([journalEntryId])
+  @@index([accountId])
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+}
+
+enum NotificationDeliveryStatus {
+  SENT
+  FAILED
+  SKIPPED
+}
+
+// One row per attempted email/SMS send, independent of NotificationEvent (the in-app bell) —
+// a Member with no User login never gets a NotificationEvent but can still get an email/SMS
+// here, which is the whole point of real delivery. No FK relations (memberId/userId are plain
+// reference strings, like AuditLog.actorId elsewhere), so a send can always be logged even if
+// the member/user record is later removed.
+model NotificationDelivery {
+  id         String                     @id @default(cuid())
+  channel    NotificationChannel
+  target     String
+  category   NotificationCategory
+  status     NotificationDeliveryStatus
+  providerId String?
+  error      String?
+  memberId   String?
+  userId     String?
+  createdAt  DateTime                   @default(now())
+
+  @@index([createdAt])
+  @@index([memberId])
+  @@index([userId])
 }

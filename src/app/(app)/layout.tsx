@@ -1,13 +1,16 @@
-import { LogOut } from "lucide-react";
+import Link from "next/link";
+import { Bell, LogOut } from "lucide-react";
 import { requirePage } from "@/lib/auth/session";
 import { can } from "@/lib/auth/permissions";
 import { NAV, SELF_NAV } from "@/lib/nav";
 import { getCachedSettings } from "@/lib/services/settings";
+import { unreadCount } from "@/lib/services/notifications";
 import { Sidebar } from "@/components/sidebar";
 import { logoutAction } from "@/app/actions/auth";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
-  const [ctx, settings] = await Promise.all([requirePage(), getCachedSettings()]);
+  const ctx = await requirePage();
+  const [settings, unread] = await Promise.all([getCachedSettings(), unreadCount(ctx)]);
   const items = [...NAV, ...SELF_NAV].filter((i) => can(ctx.role, i.perm));
 
   return (
@@ -15,6 +18,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <Sidebar items={items} orgName={settings.orgName} />
       <div className="lg:pl-60">
         <header className="no-print sticky top-0 z-20 flex items-center justify-end gap-3 border-b bg-card/80 px-4 py-2.5 text-sm shadow-soft backdrop-blur-md">
+          <Link href="/notifications" className="relative flex items-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
+            <Bell className="h-4 w-4" />
+            {unread > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground">
+                {unread > 9 ? "9+" : unread}
+              </span>
+            )}
+          </Link>
           <span className="font-medium">{ctx.name}</span>
           <span className="rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-accent-foreground">
             {ctx.role}

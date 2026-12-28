@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requirePage } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { num, sum, naira } from "@/lib/money";
@@ -66,6 +67,85 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         <a href="/api/exports/reports">
           <Button variant="outline">Export XLSX</Button>
         </a>
+      </div>
+
+      <div>
+        <h2 className="mb-2 text-sm font-semibold text-muted-foreground">Operational Reports</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Link href="/reports/savings">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Savings &amp; Contributions</p>
+                <p className="text-xs text-muted-foreground">Per-member opening/closing position, as-at or by period.</p>
+              </CardContent>
+            </Card>
+          </Link>
+          <Link href="/reports/loan-repayments">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Loan Repayments</p>
+                <p className="text-xs text-muted-foreground">Opening/closing outstanding principal, interest, penalties.</p>
+              </CardContent>
+            </Card>
+          </Link>
+          <Link href="/reports/sales">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Sales</p>
+                <p className="text-xs text-muted-foreground">Per-sale gross/net, amount paid, outstanding receivable.</p>
+              </CardContent>
+            </Card>
+          </Link>
+        </div>
+      </div>
+
+      <div>
+        <h2 className="mb-2 text-sm font-semibold text-muted-foreground">Financial Statements (annual)</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Link href="/reports/trial-balance">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Trial Balance</p>
+                <p className="text-xs text-muted-foreground">Debit/credit ledger view, as at year-end.</p>
+              </CardContent>
+            </Card>
+          </Link>
+          <Link href="/reports/profit-and-loss">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Profit or Loss</p>
+                <p className="text-xs text-muted-foreground">Trading Account + income − expenses = surplus/deficit.</p>
+              </CardContent>
+            </Card>
+          </Link>
+          <Link href="/reports/financial-position">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Financial Position</p>
+                <p className="text-xs text-muted-foreground">Assets, Equities and Liabilities, with a balancing check.</p>
+              </CardContent>
+            </Card>
+          </Link>
+          <Link href="/reports/comparative-analysis">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Comparative Analysis</p>
+                <p className="text-xs text-muted-foreground">Year-over-year savings &amp; loan movement.</p>
+              </CardContent>
+            </Card>
+          </Link>
+          <Link href="/reports/fixed-assets">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Fixed Assets</p>
+                <p className="text-xs text-muted-foreground">Asset register, depreciation and net book value.</p>
+              </CardContent>
+            </Card>
+          </Link>
+        </div>
+        <Link href="/reports/year-end-close" className="mt-2 inline-block text-xs text-primary underline">
+          Enter this year&apos;s closing figures →
+        </Link>
       </div>
 
       <Card>

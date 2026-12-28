@@ -12,8 +12,13 @@ import {
   getSavingsBreakdown,
   getLoanRepaymentPeriods,
   getIrregularRepaymentReport,
+  getSavingsContributionsReport,
+  getLoanRepaymentReport,
+  getSalesReport,
+  type ReportWindow,
 } from "./reports";
 import type { Ctx } from "@/lib/auth/context";
+import type { DividendClaimStatus } from "@prisma/client";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
 import { getDeclaration } from "./dividends";
 
@@ -334,45 +339,254 @@ export async function exportReportsXlsx(ctx: Ctx): Promise<Buffer> {
   return toBuffer(wb);
 }
 
+export async function exportSavingsContributionsXlsx(ctx: Ctx, window: ReportWindow): Promise<Buffer> {
+  const report = await getSavingsContributionsReport(ctx, { ...window, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Savings & Contributions");
+  ws.columns = [
+    { header: "Membership No", key: "no", width: 16 },
+    { header: "Member", key: "name", width: 26 },
+    { header: "Opening Balance", key: "opening", width: 18 },
+    { header: "Contributions During Period", key: "during", width: 24 },
+    { header: "Closing Balance", key: "closing", width: 18 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({ no: r.membershipNumber, name: r.memberName, opening: r.openingBalance, during: r.contributionsDuringPeriod, closing: r.closingBalance });
+  }
+  ws.addRow({});
+  ws.addRow({ name: "Total", opening: report.totals.opening, during: report.totals.duringPeriod, closing: report.totals.closing });
+  styleHeader(ws);
+
+  const deptSheet = wb.addWorksheet("By Department");
+  deptSheet.columns = [
+    { header: "Department", key: "label", width: 22 },
+    { header: "Savings", key: "savings", width: 18 },
+  ];
+  for (const d of report.byDepartment) deptSheet.addRow(d);
+  styleHeader(deptSheet);
+
+  const regionSheet = wb.addWorksheet("By Region");
+  regionSheet.columns = [
+    { header: "Region", key: "label", width: 22 },
+    { header: "Savings", key: "savings", width: 18 },
+  ];
+  for (const r of report.byRegion) regionSheet.addRow(r);
+  styleHeader(regionSheet);
+
+  return toBuffer(wb);
+}
+
+export async function exportLoanRepaymentXlsx(ctx: Ctx, window: ReportWindow): Promise<Buffer> {
+  const report = await getLoanRepaymentReport(ctx, { ...window, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Loan Repayments");
+  ws.columns = [
+    { header: "Membership No", key: "no", width: 16 },
+    { header: "Member", key: "name", width: 26 },
+    { header: "Loan Amount", key: "loanAmount", width: 16 },
+    { header: "Disbursed", key: "disbursed", width: 14 },
+    { header: "Status", key: "status", width: 12 },
+    { header: "Opening Outstanding Principal", key: "opening", width: 22 },
+    { header: "Principal Repaid", key: "principal", width: 16 },
+    { header: "Interest Repaid", key: "interest", width: 16 },
+    { header: "Penalties/Charges", key: "penalties", width: 16 },
+    { header: "Total Repaid", key: "total", width: 16 },
+    { header: "Closing Outstanding Principal", key: "closing", width: 22 },
+    { header: "Outstanding Interest", key: "outstandingInterest", width: 18 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({
+      no: r.membershipNumber,
+      name: r.memberName,
+      loanAmount: r.loanAmount,
+      disbursed: periodName(r.disbursementDate),
+      status: r.status,
+      opening: r.openingOutstandingPrincipal,
+      principal: r.principalRepaid,
+      interest: r.interestRepaid,
+      penalties: r.penalties,
+      total: r.totalRepaid,
+      closing: r.closingOutstandingPrincipal,
+      outstandingInterest: r.outstandingInterest,
+    });
+  }
+  ws.addRow({});
+  ws.addRow({
+    name: "Total",
+    principal: report.totals.principalRepaid,
+    interest: report.totals.interestRepaid,
+    penalties: report.totals.penalties,
+    total: report.totals.totalRepaid,
+    closing: report.totals.closingOutstandingPrincipal,
+    outstandingInterest: report.totals.outstandingInterest,
+  });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportSalesReportXlsx(ctx: Ctx, window: ReportWindow): Promise<Buffer> {
+  const report = await getSalesReport(ctx, { ...window, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Sales Report");
+  ws.columns = [
+    { header: "Membership No", key: "no", width: 16 },
+    { header: "Member", key: "name", width: 26 },
+    { header: "Item", key: "item", width: 20 },
+    { header: "Category", key: "category", width: 14 },
+    { header: "Transaction Date", key: "date", width: 16 },
+    { header: "Gross Sales", key: "gross", width: 14 },
+    { header: "Net Sales", key: "net", width: 14 },
+    { header: "Amount Paid", key: "paid", width: 14 },
+    { header: "Outstanding Receivable", key: "outstanding", width: 20 },
+    { header: "Status", key: "status", width: 12 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({
+      no: r.membershipNumber,
+      name: r.memberName,
+      item: r.itemName,
+      category: r.category,
+      date: periodName(r.transactionDate),
+      gross: r.grossSales,
+      net: r.netSales,
+      paid: r.amountPaid,
+      outstanding: r.outstandingReceivable,
+      status: r.status,
+    });
+  }
+  ws.addRow({});
+  ws.addRow({
+    name: "Total",
+    gross: report.totals.grossSales,
+    net: report.totals.netSales,
+    paid: report.totals.amountPaid,
+    outstanding: report.totals.outstandingReceivable,
+  });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
 export async function exportDividendAllocationsXlsx(ctx: Ctx, declarationId: string): Promise<Buffer> {
   const declaration = await getDeclaration(ctx, declarationId);
   const allocations = await db.dividendAllocation.findMany({
     where: { declarationId },
-    include: { member: { select: { membershipNumber: true, fullName: true } } },
+    include: { member: { select: { membershipNumber: true, fullName: true } }, scenarioAllocations: true },
     orderBy: { totalDividend: "desc" },
   });
 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(`Dividend ${declaration.year}`);
+  const isNewShape = declaration.scenarioSnapshots.length > 0;
+
+  if (isNewShape) {
+    const scenarioKeys = declaration.scenarioSnapshots.map((s) => ({ key: s.scenarioKey, label: s.label }));
+    ws.columns = [
+      { header: "Membership No", key: "no", width: 16 },
+      { header: "Member", key: "name", width: 28 },
+      ...scenarioKeys.map((s) => ({ header: `${s.label} Dividend`, key: s.key, width: 20 })),
+      { header: "Total Dividend", key: "total", width: 18 },
+    ];
+    for (const a of allocations) {
+      const byKey = new Map(a.scenarioAllocations.map((sa) => [sa.scenarioKey, num(sa.allocatedAmount)]));
+      const row: Record<string, string | number> = { no: a.member.membershipNumber, name: a.member.fullName, total: num(a.totalDividend) };
+      for (const s of scenarioKeys) row[s.key] = byKey.get(s.key) ?? 0;
+      ws.addRow(row);
+    }
+    const totalRow: Record<string, string | number> = { name: "TOTAL", total: sum(allocations.map((a) => num(a.totalDividend))) };
+    for (const s of scenarioKeys) {
+      const snapshot = declaration.scenarioSnapshots.find((sn) => sn.scenarioKey === s.key);
+      totalRow[s.key] = snapshot ? num(snapshot.poolAmount) - num(snapshot.unallocatedPool) : 0;
+    }
+    const totalRowAdded = ws.addRow(totalRow);
+    totalRowAdded.font = { bold: true };
+  } else {
+    ws.columns = [
+      { header: "Membership No", key: "no", width: 16 },
+      { header: "Member", key: "name", width: 28 },
+      { header: "Eligible Savings", key: "savings", width: 18 },
+      { header: "Eligible Repayments", key: "repayments", width: 20 },
+      { header: "Savings Dividend", key: "savingsDiv", width: 18 },
+      { header: "Repayment Dividend", key: "repaymentDiv", width: 20 },
+      { header: "Total Dividend", key: "total", width: 18 },
+    ];
+    for (const a of allocations) {
+      ws.addRow({
+        no: a.member.membershipNumber,
+        name: a.member.fullName,
+        savings: num(a.eligibleSavings),
+        repayments: num(a.eligibleRepayments),
+        savingsDiv: num(a.savingsDividend),
+        repaymentDiv: num(a.repaymentDividend),
+        total: num(a.totalDividend),
+      });
+    }
+    const totalRow = ws.addRow({
+      name: "TOTAL",
+      savings: num(declaration.totalEligibleSavings),
+      repayments: num(declaration.totalEligibleRepayments),
+      savingsDiv: sum(allocations.map((a) => num(a.savingsDividend))),
+      repaymentDiv: sum(allocations.map((a) => num(a.repaymentDividend))),
+      total: sum(allocations.map((a) => num(a.totalDividend))),
+    });
+    totalRow.font = { bold: true };
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportDividendClaimsXlsx(
+  ctx: Ctx,
+  declarationId: string,
+  opts: { statuses?: DividendClaimStatus[] } = {},
+): Promise<Buffer> {
+  const declaration = await getDeclaration(ctx, declarationId);
+  const claims = await db.dividendClaim.findMany({
+    where: { declarationId, status: opts.statuses?.length ? { in: opts.statuses } : undefined },
+    include: { member: { select: { membershipNumber: true, fullName: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  const allocations = await db.dividendAllocation.findMany({ where: { declarationId } });
+  const totalByMember = new Map(allocations.map((a) => [a.memberId, num(a.totalDividend)]));
+
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Claims ${declaration.year}`);
   ws.columns = [
-    { header: "Membership No", key: "no", width: 16 },
-    { header: "Member", key: "name", width: 28 },
-    { header: "Eligible Savings", key: "savings", width: 18 },
-    { header: "Eligible Repayments", key: "repayments", width: 20 },
-    { header: "Savings Dividend", key: "savingsDiv", width: 18 },
-    { header: "Repayment Dividend", key: "repaymentDiv", width: 20 },
-    { header: "Total Dividend", key: "total", width: 18 },
+    { header: "Member ID", key: "no", width: 16 },
+    { header: "Member Name", key: "name", width: 26 },
+    { header: "Distribution Method", key: "method", width: 20 },
+    { header: "Total Dividend Entitlement", key: "total", width: 22 },
+    { header: "Bank Name", key: "bank", width: 18 },
+    { header: "Account Number", key: "acct", width: 16 },
+    { header: "Account Name", key: "acctName", width: 24 },
+    { header: "Bank Verified By", key: "bankVerifiedBy", width: 22 },
+    { header: "Claim Reference", key: "ref", width: 24 },
+    { header: "Claim Date", key: "claimDate", width: 14 },
+    { header: "Payment Status", key: "status", width: 20 },
+    { header: "Approved By", key: "approvedBy", width: 22 },
+    { header: "Payment Reference", key: "payRef", width: 22 },
+    { header: "Proof of Payment File", key: "proofFile", width: 28 },
+    { header: "Note", key: "note", width: 32 },
   ];
-  for (const a of allocations) {
+  const methodLabel = declaration.distributionMethod === "AUTOMATIC_BANK" ? "Automatic Bank Payment" : "Member Claim-Based";
+  for (const c of claims) {
     ws.addRow({
-      no: a.member.membershipNumber,
-      name: a.member.fullName,
-      savings: num(a.eligibleSavings),
-      repayments: num(a.eligibleRepayments),
-      savingsDiv: num(a.savingsDividend),
-      repaymentDiv: num(a.repaymentDividend),
-      total: num(a.totalDividend),
+      no: c.member.membershipNumber,
+      name: c.member.fullName,
+      method: methodLabel,
+      total: totalByMember.get(c.memberId) ?? 0,
+      bank: c.bankName ?? "",
+      acct: c.bankAccountNumber ?? "",
+      acctName: c.bankAccountName ?? "",
+      bankVerifiedBy: c.bankVerifiedByName ?? "",
+      ref: c.claimReference ?? "",
+      claimDate: c.claimedAt ? c.claimedAt.toISOString().slice(0, 10) : "",
+      status: c.status,
+      approvedBy: c.approvedByName ?? "",
+      payRef: c.paymentReference ?? "",
+      proofFile: c.proofOfPaymentFileName ?? "",
+      note: c.status === "CANCELLED" ? `Cancelled by ${c.cancelledByName ?? "?"}: ${c.cancelReason ?? ""}` : (c.disputeNote ?? ""),
     });
   }
-  const totalRow = ws.addRow({
-    name: "TOTAL",
-    savings: num(declaration.totalEligibleSavings),
-    repayments: num(declaration.totalEligibleRepayments),
-    savingsDiv: sum(allocations.map((a) => num(a.savingsDividend))),
-    repaymentDiv: sum(allocations.map((a) => num(a.repaymentDividend))),
-    total: sum(allocations.map((a) => num(a.totalDividend))),
-  });
-  totalRow.font = { bold: true };
   styleHeader(ws);
   return toBuffer(wb);
 }

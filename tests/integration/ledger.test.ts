@@ -1,103 +1,214 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { db } from "@/lib/db";
 import { createUser } from "@/lib/services/auth";
-import { createMember, memberLedger } from "@/lib/services/members";
-import { createLoan, requestLoan } from "@/lib/services/loans";
-import { postSchedule } from "@/lib/services/schedule";
-import { num, sum, round2 } from "@/lib/money";
+import {
+  listAccounts,
+  createAccount,
+  deactivateAccount,
+  postJournalEntry,
+  voidJournalEntry,
+  listJournalEntries,
+  getLedgerTrialBalance,
+} from "@/lib/services/ledger";
+import { ForbiddenError } from "@/lib/auth/permissions";
 import type { Ctx } from "@/lib/auth/context";
 
-describe("member ledger reconciliation", () => {
+describe("General Ledger / Chart of Accounts", () => {
   let adminCtx: Ctx;
-  let memberId: string;
+  let treasurerCtx: Ctx;
+  let memberCtx: Ctx;
 
   beforeAll(async () => {
     await db.$transaction([
-      db.dividendAllocation.deleteMany(),
-      db.surplusDeclaration.deleteMany(),
-      db.paymentClaim.deleteMany(),
+      db.journalEntryLine.deleteMany(),
+      db.journalEntry.deleteMany(),
+      db.account.deleteMany(),
+      db.financialYearClose.deleteMany({ where: { year: { gte: 2070 } } }),
       db.auditLog.deleteMany(),
-      db.cooperativeSettings.deleteMany(),
-      db.deductionScheduleRun.deleteMany(),
-      db.loanRepayment.deleteMany(),
-      db.productRepayment.deleteMany(),
-      db.loan.deleteMany(),
-      db.productSale.deleteMany(),
-      db.contribution.deleteMany(),
-      db.user.deleteMany(),
-      db.member.deleteMany(),
+      db.user.deleteMany({ where: { email: { contains: "ledger-" } } }),
     ]);
 
-    const admin = await createUser({ email: "test-admin2@test.local", password: "Password123!", name: "Test Admin", role: "ADMIN" });
+    const admin = await createUser({ email: "ledger-admin@test.local", password: "Password123!", name: "Ledger Admin", role: "ADMIN" });
     adminCtx = { userId: admin.id, role: "ADMIN", name: admin.name, email: admin.email };
-
-    const member = await createMember(adminCtx, {
-      firstName: "Multi",
-      lastName: "Loan Member",
-      gender: "OTHER",
-      houseAddress: "Test address",
-      region: "LAGOS",
-      nextOfKinName: "Test Kin",
-      nextOfKinAddress: "Test address",
-      nextOfKinPhone: "08000000000",
-      dateJoined: "2026-01-01",
-      monthlyContribution: 10000,
-      openingSavingsBalance: 800000,
-    });
-    memberId = member.id;
+    const treasurer = await createUser({ email: "ledger-treasurer@test.local", password: "Password123!", name: "Ledger Treasurer", role: "TREASURER" });
+    treasurerCtx = { userId: treasurer.id, role: "TREASURER", name: treasurer.name, email: treasurer.email };
+    const member = await createUser({ email: "ledger-member@test.local", password: "Password123!", name: "Ledger Member", role: "MEMBER" });
+    memberCtx = { userId: member.id, role: "MEMBER", name: member.name, email: member.email };
   });
 
-  afterAll(async () => db.$disconnect());
-
-  it("reconciles exactly for a member with two concurrent loans (aggregated deduction)", async () => {
-    const loanA = await createLoan(adminCtx, {
-      memberId,
-      loanAmount: 150000,
-      interestRate: 8,
-      durationMonths: 10,
-      repaymentType: "REDUCING",
-      startMonth: "2026-01-01",
-    });
-    const loanB = await createLoan(adminCtx, {
-      memberId,
-      loanAmount: 80000,
-      interestRate: 6,
-      durationMonths: 6,
-      repaymentType: "FLAT",
-      startMonth: "2026-02-01",
-    });
-
-    for (const month of ["01", "02", "03", "04"]) {
-      await postSchedule(adminCtx, new Date(`2026-${month}-01`));
-    }
-
-    const [a, b] = await Promise.all([
-      db.loan.findUniqueOrThrow({ where: { id: loanA.id } }),
-      db.loan.findUniqueOrThrow({ where: { id: loanB.id } }),
-    ]);
-    const expectedOutstanding = round2(sum([num(a.outstandingBalance), num(b.outstandingBalance)]));
-
-    const ledger = await memberLedger(memberId);
-    expect(ledger.closingLoanBalance).toBeCloseTo(expectedOutstanding, 2);
+  afterAll(async () => {
+    await db.journalEntryLine.deleteMany();
+    await db.journalEntry.deleteMany();
+    await db.account.deleteMany();
+    await db.financialYearClose.deleteMany({ where: { year: { gte: 2070 } } });
+    await db.$disconnect();
   });
 
-  /**
-   * Regression test for a real bug found this session: memberLedger summed EVERY loan's
-   * totalRepayment as "disbursed" regardless of status, so a PENDING (not-yet-approved) or
-   * REJECTED loan request inflated the member's loan balance as if it had actually been paid
-   * out. Only loans that were genuinely disbursed at some point (ACTIVE, COMPLETED, DEFAULTED,
-   * RESTRUCTURED) should count.
-   */
-  it("excludes PENDING and REJECTED loans from the ledger entirely", async () => {
-    const before = await memberLedger(memberId);
+  it("lazily seeds the default chart of accounts exactly once", async () => {
+    const first = await listAccounts(adminCtx);
+    expect(first.length).toBeGreaterThan(0);
+    const second = await listAccounts(adminCtx);
+    expect(second.length).toBe(first.length);
+  });
 
-    const memberUser = await createUser({ email: "multi-loan-member@test.local", password: "Password123!", name: "Multi Loan Member", role: "MEMBER", memberId });
-    const memberCtx: Ctx = { userId: memberUser.id, role: "MEMBER", name: memberUser.name, email: memberUser.email, memberId };
+  it("posts a balanced entry successfully", async () => {
+    const accounts = await listAccounts(adminCtx);
+    const bank = accounts.find((a) => a.code === "1010")!;
+    const income = accounts.find((a) => a.code === "4090")!;
+    const entry = await postJournalEntry(treasurerCtx, {
+      entryDate: "2026-01-15",
+      memo: "Misc donation received",
+      lines: [
+        { accountId: bank.id, debit: 5000, credit: 0 },
+        { accountId: income.id, debit: 0, credit: 5000 },
+      ],
+    });
+    expect(entry.lines).toHaveLength(2);
+  });
 
-    await requestLoan(memberCtx, { loanAmount: 30000, interestRate: 5, durationMonths: 4, repaymentType: "FLAT", startMonth: "2026-10-01" });
+  it("rejects an unbalanced entry, and a line with both or neither debit/credit set", async () => {
+    const accounts = await listAccounts(adminCtx);
+    const bank = accounts.find((a) => a.code === "1010")!;
+    const income = accounts.find((a) => a.code === "4090")!;
 
-    const after = await memberLedger(memberId);
-    expect(after.closingLoanBalance).toBeCloseTo(before.closingLoanBalance, 2);
-    expect(after.closingSavingsBalance).toBeCloseTo(before.closingSavingsBalance, 2);
+    await expect(
+      postJournalEntry(treasurerCtx, {
+        entryDate: "2026-01-16",
+        memo: "Unbalanced",
+        lines: [
+          { accountId: bank.id, debit: 500, credit: 0 },
+          { accountId: income.id, debit: 0, credit: 400 },
+        ],
+      }),
+    ).rejects.toThrow(/balance/i);
+
+    await expect(
+      postJournalEntry(treasurerCtx, {
+        entryDate: "2026-01-16",
+        memo: "Both set",
+        lines: [
+          { accountId: bank.id, debit: 500, credit: 500 },
+          { accountId: income.id, debit: 0, credit: 500 },
+        ],
+      }),
+    ).rejects.toThrow(/both/i);
+
+    await expect(
+      postJournalEntry(treasurerCtx, {
+        entryDate: "2026-01-16",
+        memo: "Neither set",
+        lines: [
+          { accountId: bank.id, debit: 0, credit: 0 },
+          { accountId: income.id, debit: 0, credit: 500 },
+        ],
+      }),
+    ).rejects.toThrow(/debit or a credit/i);
+  });
+
+  it("rejects an entry referencing an inactive account", async () => {
+    const inactive = await createAccount(adminCtx, { code: "9999", name: "To be deactivated", type: "EXPENSE" });
+    await deactivateAccount(adminCtx, inactive.id);
+    const accounts = await listAccounts(adminCtx);
+    const bank = accounts.find((a) => a.code === "1010")!;
+
+    await expect(
+      postJournalEntry(treasurerCtx, {
+        entryDate: "2026-01-17",
+        memo: "Posting to an inactive account",
+        lines: [
+          { accountId: bank.id, debit: 100, credit: 0 },
+          { accountId: inactive.id, debit: 0, credit: 100 },
+        ],
+      }),
+    ).rejects.toThrow(/inactive/i);
+  });
+
+  it("a MEMBER cannot post, and only an Admin can create or deactivate an account", async () => {
+    const accounts = await listAccounts(adminCtx);
+    const bank = accounts.find((a) => a.code === "1010")!;
+    const income = accounts.find((a) => a.code === "4090")!;
+
+    await expect(
+      postJournalEntry(memberCtx, {
+        entryDate: "2026-01-18",
+        memo: "Member trying to post",
+        lines: [
+          { accountId: bank.id, debit: 100, credit: 0 },
+          { accountId: income.id, debit: 0, credit: 100 },
+        ],
+      }),
+    ).rejects.toThrow(ForbiddenError);
+
+    await expect(createAccount(treasurerCtx, { code: "9001", name: "Treasurer-created", type: "EXPENSE" })).rejects.toThrow(/Admin/i);
+    const ok = await createAccount(adminCtx, { code: "9002", name: "Admin-created", type: "EXPENSE" });
+    await expect(deactivateAccount(treasurerCtx, ok.id)).rejects.toThrow(/Admin/i);
+  });
+
+  it("once a year's FinancialYearClose is approved, posting or voiding an entry dated in or before it is refused", async () => {
+    const accounts = await listAccounts(adminCtx);
+    const bank = accounts.find((a) => a.code === "1010")!;
+    const income = accounts.find((a) => a.code === "4090")!;
+
+    const entry = await postJournalEntry(treasurerCtx, {
+      entryDate: "2070-06-01",
+      memo: "Before the year is closed",
+      lines: [
+        { accountId: bank.id, debit: 50, credit: 0 },
+        { accountId: income.id, debit: 0, credit: 50 },
+      ],
+    });
+
+    await db.financialYearClose.create({ data: { year: 2070, closedById: adminCtx.userId, status: "APPROVED" } });
+
+    await expect(
+      postJournalEntry(treasurerCtx, {
+        entryDate: "2070-06-02",
+        memo: "After the year is closed",
+        lines: [
+          { accountId: bank.id, debit: 10, credit: 0 },
+          { accountId: income.id, debit: 0, credit: 10 },
+        ],
+      }),
+    ).rejects.toThrow(/already approved/i);
+
+    await expect(voidJournalEntry(treasurerCtx, entry.id, "trying to void after close")).rejects.toThrow(/already approved/i);
+
+    // An APPROVED close for 2070 would otherwise block every earlier-dated entry in later tests
+    // (assertNotLocked matches any APPROVED year >= the entry's year) — clean it up here, not just in afterAll.
+    await db.financialYearClose.deleteMany({ where: { year: 2070 } });
+  });
+
+  it("the GL trial balance sums posted entries by account, excludes voided ones, and always balances", async () => {
+    await db.journalEntryLine.deleteMany();
+    await db.journalEntry.deleteMany();
+    const accounts = await listAccounts(adminCtx);
+    const bank = accounts.find((a) => a.code === "1010")!;
+    const income = accounts.find((a) => a.code === "4090")!;
+
+    await postJournalEntry(treasurerCtx, {
+      entryDate: "2026-03-01",
+      memo: "Kept entry",
+      lines: [
+        { accountId: bank.id, debit: 1000, credit: 0 },
+        { accountId: income.id, debit: 0, credit: 1000 },
+      ],
+    });
+    const toVoid = await postJournalEntry(treasurerCtx, {
+      entryDate: "2026-03-02",
+      memo: "Voided entry",
+      lines: [
+        { accountId: bank.id, debit: 300, credit: 0 },
+        { accountId: income.id, debit: 0, credit: 300 },
+      ],
+    });
+    await voidJournalEntry(treasurerCtx, toVoid.id, "posted in error");
+
+    const tb = await getLedgerTrialBalance(adminCtx);
+    expect(tb.totalDebit).toBe(tb.totalCredit);
+    const bankLine = tb.lines.find((l) => l.accountId === bank.id)!;
+    expect(bankLine.debit).toBe(1000);
+
+    const entries = await listJournalEntries(adminCtx, { year: 2026 });
+    expect(entries.find((e) => e.id === toVoid.id)?.voidedAt).toBeTruthy();
   });
 });

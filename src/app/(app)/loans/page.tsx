@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requirePage } from "@/lib/auth/session";
+import { can } from "@/lib/auth/permissions";
 import { listLoansPaginated } from "@/lib/services/loans";
 import { naira } from "@/lib/money";
 import { periodName } from "@/lib/dates";
@@ -17,7 +18,7 @@ export default async function LoansPage({ searchParams }: { searchParams: Promis
   const page = parsePage(pageParam);
   const result = await listLoansPaginated(ctx, { page, pageSize: DEFAULT_PAGE_SIZE });
   const loans = result.items;
-  const canManage = ctx.role !== "MEMBER";
+  const canManage = can(ctx.role, "loan.manage");
 
   return (
     <div className="space-y-4">
@@ -30,9 +31,11 @@ export default async function LoansPage({ searchParams }: { searchParams: Promis
           <a href="/api/exports/loans">
             <Button variant="outline">Export XLSX</Button>
           </a>
-          <Link href="/loans/new">
-            <Button>New loan</Button>
-          </Link>
+          {canManage && (
+            <Link href="/loans/new">
+              <Button>New loan</Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -90,7 +93,7 @@ export default async function LoansPage({ searchParams }: { searchParams: Promis
             ))}
             {loans.length === 0 && (
               <TR>
-                <TD colSpan={9} className="py-8 text-center text-muted-foreground">
+                <TD colSpan={canManage ? 9 : 8} className="py-8 text-center text-muted-foreground">
                   No loans on record.
                 </TD>
               </TR>

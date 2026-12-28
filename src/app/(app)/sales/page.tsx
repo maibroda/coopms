@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requirePage } from "@/lib/auth/session";
+import { can } from "@/lib/auth/permissions";
 import { listSalesPaginated } from "@/lib/services/sales";
 import { getCachedSettings } from "@/lib/services/settings";
 import { naira } from "@/lib/money";
@@ -21,6 +22,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
     getCachedSettings(),
   ]);
   const sales = result.items;
+  const canManage = can(ctx.role, "sale.manage");
 
   return (
     <div className="space-y-4">
@@ -38,9 +40,11 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
           <a href="/api/exports/sales">
             <Button variant="outline">Export XLSX</Button>
           </a>
-          <Link href="/sales/new">
-            <Button>New purchase</Button>
-          </Link>
+          {canManage && (
+            <Link href="/sales/new">
+              <Button>New purchase</Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -56,7 +60,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
               <TH>Monthly</TH>
               <TH>Outstanding</TH>
               <TH>Status</TH>
-              <TH>Actions</TH>
+              {canManage && <TH>Actions</TH>}
             </TR>
           </THead>
           <TBody>
@@ -76,14 +80,16 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
                 <TD>
                   <StatusBadge status={s.status} />
                 </TD>
-                <TD>
-                  <SaleRowActions saleId={s.id} memberId={s.memberId} status={s.status} />
-                </TD>
+                {canManage && (
+                  <TD>
+                    <SaleRowActions saleId={s.id} memberId={s.memberId} status={s.status} />
+                  </TD>
+                )}
               </TR>
             ))}
             {sales.length === 0 && (
               <TR>
-                <TD colSpan={9} className="py-8 text-center text-muted-foreground">
+                <TD colSpan={canManage ? 9 : 8} className="py-8 text-center text-muted-foreground">
                   No product purchases on record.
                 </TD>
               </TR>
