@@ -3,6 +3,7 @@ import { num, round2 } from "@/lib/money";
 import { calcAssetInstalmentSchedule, type InstalmentFrequency, type RepaymentType } from "@/lib/calc";
 import { logAudit } from "./auditLog";
 import { getCachedAssetPurchaseSettings } from "./settings";
+import { notifyMany, activeStaffUserIds } from "./notifications";
 import {
   postJournalEntry,
   ensureAssetAcquisitionAccounts,
@@ -356,16 +357,245 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
       },
     });
 
-    await tx.assetAllocation.update({ where: { id: allocationId }, data: { outstandingBalance: balanceAfter } });
+    await tx.assetAllocation.update({
+      where: { id: allocationId },
+      data: { outstandingBalance: balanceAfter, status: balanceAfter <= 0 ? "COMPLETED" : undefined },
+    });
 
     await logAudit(ctx, {
       action: "ASSET_PAYMENT_RECORDED",
       entityType: "AssetAllocation",
       entityId: allocationId,
       before: { outstandingBalance },
-      after: { outstandingBalance: balanceAfter, amountApplied: applied, discountApplied },
+      after: { outstandingBalance: balanceAfter, amountApplied: applied, discountApplied, completed: balanceAfter <= 0 },
     });
     return payment;
+  });
+}
+
+/** Not a real signed-in user — AuditLog.actorId/actorName are plain strings with no foreign-key
+ * constraint, so this is safe to log against. Used only by runAssetArrearsReminderSweep() below,
+ * never exposed to a request. Mirrors dividendReminders.ts's identical SYSTEM_CTX. */
+const SYSTEM_CTX: Ctx = { userId: "system", role: "ADMIN", name: "Automated scheduler", email: "system@coopms.local" };
+
+export interface AssetArrearsRow {
+  allocationId: string;
+  assetTitle: string;
+  unitLabel: string;
+  ownerNames: string[];
+  outstandingBalance: number;
+  overdueAmount: number;
+  daysOverdue: number;
+  oldestOverdueDueDate: Date;
+}
+
+/**
+ * Overdue status is computed live against AssetInstalment.dueDate (+ the configured grace
+ * period), never persisted — so there's nothing to keep in sync and no stale "in default" flag
+ * that could outlive a payment that clears it. Only ACTIVE allocations with a generated schedule
+ * are considered; COMPLETED/CANCELLED ones have nothing left to be overdue on.
+ */
+export async function getAssetArrears(ctx: Ctx): Promise<AssetArrearsRow[]> {
+  requirePerm(ctx, "assetAcquisition.view");
+  const settings = await getCachedAssetPurchaseSettings();
+  const now = new Date();
+  const graceMs = settings.gracePeriodDays * 24 * 60 * 60 * 1000;
+
+  const allocations = await db.assetAllocation.findMany({
+    where: { status: "ACTIVE", numberOfInstalments: { not: null } },
+    include: {
+      unit: { include: { asset: true } },
+      owners: { include: { member: true } },
+      instalments: { where: { status: { in: ["PENDING", "PARTIALLY_PAID"] } }, orderBy: { periodIndex: "asc" } },
+    },
+  });
+
+  const rows: AssetArrearsRow[] = [];
+  for (const a of allocations) {
+    const overdue = a.instalments.filter((i) => i.dueDate.getTime() + graceMs < now.getTime());
+    if (overdue.length === 0) continue;
+    const overdueAmount = round2(overdue.reduce((sum, i) => sum + round2(num(i.amountDue) - num(i.amountPaid)), 0));
+    const oldest = overdue[0];
+    const daysOverdue = Math.floor((now.getTime() - oldest.dueDate.getTime()) / (24 * 60 * 60 * 1000));
+    rows.push({
+      allocationId: a.id,
+      assetTitle: a.unit.asset.title,
+      unitLabel: a.unit.unitLabel,
+      ownerNames: a.owners.map((o) => o.member.fullName),
+      outstandingBalance: num(a.outstandingBalance),
+      overdueAmount,
+      daysOverdue,
+      oldestOverdueDueDate: oldest.dueDate,
+    });
+  }
+  return rows.sort((x, y) => y.daysOverdue - x.daysOverdue);
+}
+
+/**
+ * Unattended sweep: notifies assetAcquisition.manage staff once per allocation that's newly (or
+ * still, after a week) overdue. Idempotent via AssetAllocation.lastArrearsNotifiedAt — re-reminds
+ * weekly rather than every time the scheduler runs, so an unresolved arrears case doesn't spam
+ * staff daily. Never changes the allocation's own status — flagging a default is always a
+ * deliberate staff action elsewhere, not something this sweep decides on its own.
+ */
+export async function runAssetArrearsReminderSweep(): Promise<{ notified: number }> {
+  const arrears = await getAssetArrears(SYSTEM_CTX);
+  const staleCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const staffIds = await activeStaffUserIds("assetAcquisition.manage");
+
+  let notified = 0;
+  for (const row of arrears) {
+    const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: row.allocationId } });
+    if (allocation.lastArrearsNotifiedAt && allocation.lastArrearsNotifiedAt > staleCutoff) continue;
+
+    if (staffIds.length > 0) {
+      await notifyMany(staffIds, {
+        category: "ASSET_INSTALMENT_OVERDUE",
+        title: "Overdue asset instalment",
+        body: `${row.assetTitle} — ${row.unitLabel} (${row.ownerNames.join(", ")}) is ${row.daysOverdue} day(s) overdue — ₦${row.overdueAmount.toLocaleString()} overdue, ₦${row.outstandingBalance.toLocaleString()} outstanding.`,
+        linkHref: `/asset-allocations/${row.allocationId}`,
+      });
+    }
+    await db.assetAllocation.update({ where: { id: row.allocationId }, data: { lastArrearsNotifiedAt: new Date() } });
+    notified++;
+  }
+  return { notified };
+}
+
+export interface RestructureInput {
+  interestRate: number;
+  frequency: InstalmentFrequency;
+  customIntervalDays?: number;
+  numberOfInstalments: number;
+  startDate: Date;
+  repaymentType?: RepaymentType;
+}
+
+/**
+ * Replaces the remaining, not-yet-settled part of an allocation's plan with a fresh amortization
+ * over what's still owed — mirrors restructureLoan's "start a new schedule from what's left"
+ * shape, adapted for AssetAllocation/AssetInstalment (which must persist in place, unlike Loan,
+ * since the allocation row also carries the unit/ownership links). Every not-fully-paid
+ * instalment row is marked SUPERSEDED (never deleted — preserves the original plan as audit
+ * history) and replaced by new INSTALMENT rows computed over the remaining principal. The ledger
+ * only needs the interest delta: outstandingBalance already equals remainingPrincipal +
+ * remainingOldInterest (by construction — every payment/penalty that happened since schedule
+ * generation is already folded into it), so the one adjusting entry needed is for
+ * newTotalInterest vs. remainingOldInterest, in whichever direction the new terms moved it.
+ */
+export async function restructureAssetAllocation(ctx: Ctx, allocationId: string, input: RestructureInput) {
+  requirePerm(ctx, "assetAcquisition.manage");
+  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+  if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can be restructured.");
+  if (allocation.numberOfInstalments == null) throw new Error("This allocation has no payment plan to restructure.");
+  const outstandingBalance = num(allocation.outstandingBalance);
+  if (outstandingBalance <= 0) throw new Error("This allocation's plan is already fully settled — there's nothing to restructure.");
+  if (input.interestRate < 0) throw new Error("Interest rate cannot be negative.");
+  if (!Number.isInteger(input.numberOfInstalments) || input.numberOfInstalments < 1) {
+    throw new Error("Number of instalments must be a whole number of at least 1.");
+  }
+
+  return db.$transaction(async (tx) => {
+    const unpaid = await tx.assetInstalment.findMany({
+      where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] } },
+      orderBy: { periodIndex: "asc" },
+    });
+    if (unpaid.length === 0) throw new Error("This allocation's plan is already fully settled — there's nothing to restructure.");
+
+    const remainingPrincipal = round2(
+      unpaid.reduce((sum, i) => {
+        const remaining = round2(num(i.amountDue) - num(i.amountPaid));
+        const ratio = num(i.amountDue) > 0 ? num(i.principalDue) / num(i.amountDue) : 0;
+        return sum + round2(remaining * ratio);
+      }, 0),
+    );
+    // Derived, not independently summed, so it always reconciles exactly against
+    // outstandingBalance regardless of rounding in the principal/interest split above.
+    const remainingOldInterest = round2(outstandingBalance - remainingPrincipal);
+
+    await tx.assetInstalment.updateMany({ where: { id: { in: unpaid.map((i) => i.id) } }, data: { status: "SUPERSEDED" } });
+
+    const maxPeriodIndex = await tx.assetInstalment.aggregate({ where: { allocationId }, _max: { periodIndex: true } });
+    const nextPeriodIndex = (maxPeriodIndex._max.periodIndex ?? -1) + 1;
+
+    const calc = calcAssetInstalmentSchedule({
+      sellingPrice: remainingPrincipal,
+      depositAmount: 0,
+      adminChargeAmount: 0,
+      interestRate: input.interestRate,
+      numberOfInstalments: input.numberOfInstalments,
+      frequency: input.frequency,
+      startDate: input.startDate,
+      repaymentType: input.repaymentType,
+      customIntervalDays: input.customIntervalDays,
+    });
+
+    await tx.assetInstalment.createMany({
+      data: calc.schedule.map((r, idx) => ({
+        allocationId,
+        periodIndex: nextPeriodIndex + idx,
+        kind: r.kind,
+        dueDate: r.dueDate,
+        principalDue: r.principal,
+        interestDue: r.interest,
+        amountDue: r.amountDue,
+      })),
+    });
+
+    const newTotalInterest = calc.totalInterest;
+    const interestDelta = round2(newTotalInterest - remainingOldInterest);
+    if (interestDelta !== 0) {
+      await ensureAssetAcquisitionAccounts(tx);
+      const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
+      const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE);
+      const memo = `Restructuring interest adjustment — allocation ${allocationId}`;
+      await postJournalEntry(
+        ctx,
+        {
+          entryDate: input.startDate,
+          reference: allocationId,
+          memo,
+          lines:
+            interestDelta > 0
+              ? [
+                  { accountId: receivableId, debit: interestDelta, credit: 0 },
+                  { accountId: interestIncomeId, debit: 0, credit: interestDelta },
+                ]
+              : [
+                  { accountId: interestIncomeId, debit: -interestDelta, credit: 0 },
+                  { accountId: receivableId, debit: 0, credit: -interestDelta },
+                ],
+        },
+        tx,
+      );
+    }
+
+    const newOutstandingBalance = round2(remainingPrincipal + newTotalInterest);
+    const updated = await tx.assetAllocation.update({
+      where: { id: allocationId },
+      data: {
+        interestRate: input.interestRate,
+        frequency: input.frequency,
+        customIntervalDays: input.customIntervalDays ?? null,
+        numberOfInstalments: input.numberOfInstalments,
+        scheduleStartDate: input.startDate,
+        totalInterest: newTotalInterest,
+        // Lifetime total the member will have paid once settled: what's already been collected
+        // (totalPayable - outstandingBalance, fixed by history) plus what's newly owed.
+        totalPayable: round2(num(allocation.totalPayable) - outstandingBalance + newOutstandingBalance),
+        periodicInstalment: calc.periodicInstalment,
+        outstandingBalance: newOutstandingBalance,
+      },
+    });
+
+    await logAudit(ctx, {
+      action: "ASSET_ALLOCATION_RESTRUCTURED",
+      entityType: "AssetAllocation",
+      entityId: allocationId,
+      before: { outstandingBalance, totalInterest: num(allocation.totalInterest), numberOfInstalments: allocation.numberOfInstalments },
+      after: { outstandingBalance: newOutstandingBalance, totalInterest: newTotalInterest, numberOfInstalments: input.numberOfInstalments, remainingPrincipal, interestDelta },
+    });
+    return updated;
   });
 }
 

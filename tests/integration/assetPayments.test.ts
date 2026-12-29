@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { db } from "@/lib/db";
+import { round2 } from "@/lib/money";
 import { createUser } from "@/lib/services/auth";
 import { createMember, type MemberInput } from "@/lib/services/members";
 import { registerAsset, submitForApproval, approveAcquisition } from "@/lib/services/assetAcquisitions";
 import { createAssetApplication, approveApplication } from "@/lib/services/assetApplications";
 import { allocateAsset } from "@/lib/services/assetAllocations";
-import { generateInstalmentSchedule, recordAssetPayment, listMyAssetAllocations } from "@/lib/services/assetPayments";
+import { generateInstalmentSchedule, recordAssetPayment, listMyAssetAllocations, getAssetArrears, restructureAssetAllocation } from "@/lib/services/assetPayments";
 import { updateAssetPurchaseSettings, type AssetPurchaseSettingsValue } from "@/lib/services/settings";
 import { getJournalEntry } from "@/lib/services/ledger";
 import { ForbiddenError } from "@/lib/auth/permissions";
@@ -28,6 +29,7 @@ describe("Asset instalment payments — schedule generation and collection", () 
     latePenaltyRatePercent: 0,
     gracePeriodDays: 0,
     earlyRepaymentDiscountPercent: 0,
+    cancellationChargePercent: 0,
   };
   async function setSettings(overrides: Partial<typeof baseSettings> = {}) {
     await updateAssetPurchaseSettings(adminCtx, { ...baseSettings, ...overrides });
@@ -221,10 +223,11 @@ describe("Asset instalment payments — schedule generation and collection", () 
     expect(rows.every((r) => r.status === "PAID")).toBe(true);
     const final = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocation.id } });
     expect(Number(final.outstandingBalance)).toBe(0);
+    expect(final.status).toBe("COMPLETED");
 
     await expect(
       recordAssetPayment(adminCtx, allocation.id, { amount: 1, paidOn: "2027-02-01", channel: "CASH", destinationAccountId: bankAccountId }),
-    ).rejects.toThrow(/settled/i);
+    ).rejects.toThrow(/active allocation/i);
   });
 
   it("charges a late penalty once against the next-due row when collected past the grace period", async () => {
@@ -324,5 +327,70 @@ describe("Asset instalment payments — schedule generation and collection", () 
     const otherUser = await createUser({ email: `ay-test-user-${memberCounter}-other@test.local`, password: "Password123!", name: otherMember.fullName, role: "MEMBER", memberId: otherMember.id });
     const otherCtx: Ctx = { userId: otherUser.id, role: "MEMBER", name: otherUser.name, email: otherUser.email, memberId: otherMember.id };
     expect(await listMyAssetAllocations(otherCtx)).toHaveLength(0); // that allocation never got a schedule generated
+  });
+
+  it("detects overdue instalments live, past the grace period, without flagging anything not yet due", async () => {
+    await setSettings({ gracePeriodDays: 3 });
+    const { allocation } = await freshAllocation();
+    const pastStart = new Date();
+    pastStart.setUTCDate(pastStart.getUTCDate() - 60);
+    await generateInstalmentSchedule(adminCtx, allocation.id, { depositAmount: 300_000, frequency: "MONTHLY", numberOfInstalments: 3, startDate: pastStart });
+
+    const arrears = await getAssetArrears(adminCtx);
+    const row = arrears.find((r) => r.allocationId === allocation.id);
+    expect(row).toBeTruthy();
+    expect(row!.daysOverdue).toBeGreaterThan(0);
+    expect(row!.overdueAmount).toBeGreaterThan(0);
+
+    // A fresh, not-yet-due allocation must never show up.
+    const { allocation: freshOne } = await freshAllocation();
+    await generateInstalmentSchedule(adminCtx, freshOne.id, { depositAmount: 300_000, frequency: "MONTHLY", numberOfInstalments: 3, startDate: new Date() });
+    const arrearsAfter = await getAssetArrears(adminCtx);
+    expect(arrearsAfter.some((r) => r.allocationId === freshOne.id)).toBe(false);
+    await setSettings();
+  });
+
+  it("restructures the remaining plan: supersedes unpaid rows, regenerates over the remaining principal, and adjusts interest on the ledger", async () => {
+    const { allocation } = await freshAllocation();
+    await generateInstalmentSchedule(adminCtx, allocation.id, {
+      depositAmount: 300_000,
+      interestRate: 10,
+      frequency: "MONTHLY",
+      numberOfInstalments: 6,
+      startDate: new Date("2027-01-01"),
+    });
+    // Pay off the admin charge + deposit only, leaving all 6 instalments outstanding.
+    await recordAssetPayment(adminCtx, allocation.id, { amount: 360_000, paidOn: "2027-01-01", channel: "CASH", destinationAccountId: bankAccountId });
+    const beforeRestructure = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocation.id } });
+    const outstandingBefore = Number(beforeRestructure.outstandingBalance);
+
+    const restructured = await restructureAssetAllocation(adminCtx, allocation.id, {
+      interestRate: 20,
+      frequency: "MONTHLY",
+      numberOfInstalments: 12,
+      startDate: new Date("2027-02-01"),
+      repaymentType: "FLAT",
+    });
+
+    const superseded = await db.assetInstalment.findMany({ where: { allocationId: allocation.id, status: "SUPERSEDED" } });
+    expect(superseded).toHaveLength(6);
+    const freshRows = await db.assetInstalment.findMany({ where: { allocationId: allocation.id, status: "PENDING" } });
+    expect(freshRows).toHaveLength(12);
+
+    // New outstanding balance must equal remaining principal + the new (higher-rate) interest —
+    // strictly more than before, since the rate went up on the same remaining principal.
+    expect(Number(restructured.outstandingBalance)).toBeGreaterThan(outstandingBefore);
+
+    const adjustingEntry = await db.journalEntry.findFirst({ where: { reference: allocation.id, memo: { contains: "Restructuring" } } });
+    expect(adjustingEntry).toBeTruthy();
+    const full = await getJournalEntry(adminCtx, adjustingEntry!.id);
+    const totalDebit = full.lines.reduce((s, l) => s + Number(l.debit), 0);
+    const totalCredit = full.lines.reduce((s, l) => s + Number(l.credit), 0);
+    expect(totalDebit).toBe(totalCredit);
+    expect(totalDebit).toBe(round2(Number(restructured.outstandingBalance) - outstandingBefore));
+
+    await expect(
+      restructureAssetAllocation(adminCtx, allocation.id, { interestRate: 5, frequency: "MONTHLY", numberOfInstalments: 3, startDate: new Date() }),
+    ).resolves.toBeTruthy(); // restructuring an already-restructured plan again must still work cleanly
   });
 });

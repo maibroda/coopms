@@ -25,6 +25,24 @@ export async function generateInstalmentScheduleAction(allocationId: string, v: 
   );
 }
 
+export async function restructureAssetAllocationAction(allocationId: string, v: V) {
+  return act(
+    "assetAcquisition.manage",
+    async (ctx) => {
+      await svc.restructureAssetAllocation(ctx, allocationId, {
+        interestRate: Number(v.interestRate),
+        frequency: String(v.frequency) as InstalmentFrequency,
+        customIntervalDays: v.customIntervalDays ? Number(v.customIntervalDays) : undefined,
+        numberOfInstalments: Number(v.numberOfInstalments),
+        startDate: new Date(String(v.startDate)),
+        repaymentType: v.repaymentType ? (String(v.repaymentType) as RepaymentType) : undefined,
+      });
+      return { message: "Allocation restructured." };
+    },
+    [`/asset-allocations/${allocationId}`, "/asset-allocations"],
+  );
+}
+
 export async function recordAssetPaymentAction(allocationId: string, v: V) {
   return act(
     "assetAcquisition.manage",

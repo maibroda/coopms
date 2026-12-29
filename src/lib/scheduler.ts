@@ -1,4 +1,5 @@
 import { runAllDueRemindersAndExpiry } from "./services/dividendReminders";
+import { runAssetArrearsReminderSweep } from "./services/assetPayments";
 
 const INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -22,6 +23,9 @@ export function startScheduler() {
   const run = () => {
     runAllDueRemindersAndExpiry().catch((err) => {
       console.error("[scheduler] dividend reminder/expiry sweep failed:", err);
+    });
+    runAssetArrearsReminderSweep().catch((err) => {
+      console.error("[scheduler] asset arrears reminder sweep failed:", err);
     });
   };
 

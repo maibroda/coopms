@@ -302,6 +302,7 @@ export interface AssetPurchaseSettingsValue {
   latePenaltyRatePercent: number;
   gracePeriodDays: number;
   earlyRepaymentDiscountPercent: number;
+  cancellationChargePercent: number;
 }
 
 /** Same "one row, created with defaults on first read" singleton pattern as CooperativeSettings
@@ -322,6 +323,7 @@ export async function getAssetPurchaseSettings(): Promise<AssetPurchaseSettingsV
     latePenaltyRatePercent: num(row.latePenaltyRatePercent),
     gracePeriodDays: row.gracePeriodDays,
     earlyRepaymentDiscountPercent: num(row.earlyRepaymentDiscountPercent),
+    cancellationChargePercent: num(row.cancellationChargePercent),
   };
 }
 
@@ -347,6 +349,7 @@ export async function updateAssetPurchaseSettings(
     latePenaltyRatePercent: number;
     gracePeriodDays: number;
     earlyRepaymentDiscountPercent: number;
+    cancellationChargePercent: number;
   },
 ) {
   requireSettingsManage(ctx);
@@ -360,6 +363,9 @@ export async function updateAssetPurchaseSettings(
   if (input.gracePeriodDays < 0) throw new Error("Grace period cannot be negative.");
   if (input.earlyRepaymentDiscountPercent < 0 || input.earlyRepaymentDiscountPercent > 100) {
     throw new Error("Early-repayment discount percentage must be between 0 and 100.");
+  }
+  if (input.cancellationChargePercent < 0 || input.cancellationChargePercent > 100) {
+    throw new Error("Cancellation charge percentage must be between 0 and 100.");
   }
 
   const before = await getAssetPurchaseSettings();

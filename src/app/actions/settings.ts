@@ -109,6 +109,7 @@ export async function updateAssetPurchaseSettingsAction(v: V) {
         latePenaltyRatePercent: Number(v.latePenaltyRatePercent),
         gracePeriodDays: Number(v.gracePeriodDays),
         earlyRepaymentDiscountPercent: Number(v.earlyRepaymentDiscountPercent),
+        cancellationChargePercent: Number(v.cancellationChargePercent),
       });
       return { message: "Asset purchase policy updated." };
     },

@@ -11,6 +11,9 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { AssetAllocationCancelButton } from "@/components/forms/asset-allocation-cancel-button";
 import { AssetScheduleGenerateForm } from "@/components/forms/asset-schedule-generate-form";
 import { AssetPaymentForm } from "@/components/forms/asset-payment-form";
+import { AssetRestructureForm } from "@/components/forms/asset-restructure-form";
+import { AssetCancellationProposeButton } from "@/components/forms/asset-cancellation-propose-button";
+import { listAssetCancellationsForAllocation } from "@/lib/services/assetCancellations";
 
 export default async function AssetAllocationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requirePage("assetAcquisition.view");
@@ -21,6 +24,9 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
   const accounts = canManage && hasSchedule ? await listAccounts(ctx) : [];
   const fundingAccounts = accounts.filter((a) => a.type !== "INCOME" && a.type !== "EXPENSE");
   const purchaseSettings = !hasSchedule && canManage ? await getCachedAssetPurchaseSettings() : null;
+  const cancellations = hasSchedule ? await listAssetCancellationsForAllocation(ctx, id) : [];
+  const hasPendingCancellation = cancellations.some((c) => c.status === "PROPOSED");
+  const outstandingBalance = Number(allocation.outstandingBalance ?? 0);
 
   return (
     <div className="space-y-4">
@@ -34,12 +40,47 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
           </div>
           <p className="text-sm text-muted-foreground">Allocated {fmtDate(allocation.allocatedAt)}</p>
         </div>
-        {canManage && allocation.status === "ACTIVE" && <AssetAllocationCancelButton allocationId={id} />}
+        {canManage && allocation.status === "ACTIVE" && !hasSchedule && <AssetAllocationCancelButton allocationId={id} />}
+        {canManage && allocation.status === "ACTIVE" && hasSchedule && !hasPendingCancellation && outstandingBalance > 0 && (
+          <AssetCancellationProposeButton allocationId={id} />
+        )}
       </div>
 
       {allocation.cancellationReason && (
         <Card>
           <CardContent className="pt-4 text-sm text-destructive">Cancelled: {allocation.cancellationReason}</CardContent>
+        </Card>
+      )}
+
+      {cancellations.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Cancellation history</CardTitle>
+          </CardHeader>
+          <Table>
+            <THead>
+              <TR>
+                <TH>Requested</TH>
+                <TH>Reason</TH>
+                <TH>Status</TH>
+                <TH>Refund</TH>
+                <TH>Forfeit</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {cancellations.map((c) => (
+                <TR key={c.id}>
+                  <TD>{fmtDate(c.requestedAt)}</TD>
+                  <TD>{c.reason}</TD>
+                  <TD>
+                    <StatusBadge status={c.status} />
+                  </TD>
+                  <TD>{c.finalRefundAmount != null ? naira(c.finalRefundAmount) : "—"}</TD>
+                  <TD>{c.finalForfeitAmount != null ? naira(c.finalForfeitAmount) : "—"}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
         </Card>
       )}
 
@@ -142,6 +183,10 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
             </TBody>
           </Table>
         </Card>
+      )}
+
+      {hasSchedule && canManage && allocation.status === "ACTIVE" && outstandingBalance > 0 && !hasPendingCancellation && (
+        <AssetRestructureForm allocationId={id} defaultInterestRate={Number(allocation.interestRate ?? 0)} outstandingBalance={outstandingBalance} />
       )}
 
       {hasSchedule && allocation.payments.length > 0 && (

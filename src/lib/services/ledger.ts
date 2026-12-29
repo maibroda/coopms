@@ -72,6 +72,7 @@ export const ASSET_SALE_GAIN_CODE = "4050";
 export const ASSET_INTEREST_INCOME_CODE = "4060";
 export const ASSET_ADMIN_CHARGE_INCOME_CODE = "4070";
 export const ASSET_LATE_PENALTY_INCOME_CODE = "4080";
+export const ASSET_CANCELLATION_FEE_INCOME_CODE = "4090";
 
 // Accounts the fixed-asset register needs (funding sources, the contra-asset/expense pair for
 // depreciation, and the disposal gain/loss plug) — added after DEFAULT_ACCOUNTS already shipped,
@@ -101,6 +102,7 @@ const ASSET_ACQUISITION_ACCOUNTS: { code: string; name: string; type: AccountTyp
   { code: ASSET_INTEREST_INCOME_CODE, name: "Interest income on asset instalment sales", type: "INCOME" },
   { code: ASSET_ADMIN_CHARGE_INCOME_CODE, name: "Administrative charges on asset sales", type: "INCOME" },
   { code: ASSET_LATE_PENALTY_INCOME_CODE, name: "Late penalty income on asset instalments", type: "INCOME" },
+  { code: ASSET_CANCELLATION_FEE_INCOME_CODE, name: "Forfeited cancellation fee income on asset sales", type: "INCOME" },
 ];
 
 export async function ensureAssetAcquisitionAccounts(tx: DbOrTx = db) {

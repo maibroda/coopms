@@ -4,6 +4,8 @@ import { listPendingSales } from "@/lib/services/sales";
 import { listPendingPaymentClaims } from "@/lib/services/paymentClaims";
 import { listPendingAcquisitions } from "@/lib/services/assetAcquisitions";
 import { listPendingApplications } from "@/lib/services/assetApplications";
+import { listPendingAssetCancellations } from "@/lib/services/assetCancellations";
+import { listAccounts } from "@/lib/services/ledger";
 import { approveLoanAction, rejectLoanAction } from "@/app/actions/loans";
 import { approveSaleAction, rejectSaleAction } from "@/app/actions/sales";
 import { confirmPaymentClaimAction, rejectPaymentClaimAction } from "@/app/actions/paymentClaims";
@@ -15,16 +17,20 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { ApproveRejectButtons } from "@/components/forms/approve-reject-buttons";
+import { AssetCancellationReviewForm } from "@/components/forms/asset-cancellation-review-form";
 
 export default async function ApprovalsPage() {
   const ctx = await requirePage("approvals.manage");
-  const [loans, sales, claims, acquisitions, applications] = await Promise.all([
+  const [loans, sales, claims, acquisitions, applications, cancellations, accounts] = await Promise.all([
     listPendingLoans(ctx),
     listPendingSales(ctx),
     listPendingPaymentClaims(ctx),
     listPendingAcquisitions(ctx),
     listPendingApplications(ctx),
+    listPendingAssetCancellations(ctx),
+    listAccounts(ctx),
   ]);
+  const refundAccounts = accounts.filter((a) => a.type !== "INCOME" && a.type !== "EXPENSE");
 
   return (
     <div className="space-y-6">
@@ -252,6 +258,60 @@ export default async function ApprovalsPage() {
             {applications.length === 0 && (
               <TR>
                 <TD colSpan={4} className="py-6 text-center text-muted-foreground">
+                  Nothing pending.
+                </TD>
+              </TR>
+            )}
+          </TBody>
+        </Table>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Pending asset cancellations ({cancellations.length})</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            Voiding the schedule entry and disposing of cash already collected — confirm or adjust the refund/forfeit split before approving.
+          </p>
+        </CardHeader>
+        <Table>
+          <THead>
+            <TR>
+              <TH>Asset</TH>
+              <TH>Member(s)</TH>
+              <TH>Reason</TH>
+              <TH>Collected so far</TH>
+              <TH>Actions</TH>
+            </TR>
+          </THead>
+          <TBody>
+            {cancellations.map((c) => {
+              const netCollected = Number(c.allocation.totalPayable ?? 0) - Number(c.allocation.outstandingBalance ?? 0);
+              return (
+                <TR key={c.id}>
+                  <TD>
+                    <a href={`/asset-allocations/${c.allocationId}`} className="text-primary underline">
+                      {c.allocation.unit.asset.title} — {c.allocation.unit.unitLabel}
+                    </a>
+                  </TD>
+                  <TD>{c.allocation.owners.map((o) => o.member.fullName).join(", ")}</TD>
+                  <TD>{c.reason}</TD>
+                  <TD>{naira(netCollected)}</TD>
+                  <TD>
+                    <AssetCancellationReviewForm
+                      cancellationId={c.id}
+                      allocationId={c.allocationId}
+                      netCollected={netCollected}
+                      proposedRefundAmount={Number(c.proposedRefundAmount)}
+                      proposedForfeitAmount={Number(c.proposedForfeitAmount)}
+                      refundAccounts={refundAccounts.map((a) => ({ id: a.id, code: a.code, name: a.name }))}
+                    />
+                  </TD>
+                </TR>
+              );
+            })}
+            {cancellations.length === 0 && (
+              <TR>
+                <TD colSpan={5} className="py-6 text-center text-muted-foreground">
                   Nothing pending.
                 </TD>
               </TR>
