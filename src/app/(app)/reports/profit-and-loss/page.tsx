@@ -30,6 +30,9 @@ export default async function ProfitAndLossPage({ searchParams }: { searchParams
           <Link href={`/reports/year-end-close?year=${year}`}>
             <Button variant="outline">Enter year-end figures</Button>
           </Link>
+          <a href={`/api/exports/reports/profit-and-loss?year=${year}`}>
+            <Button variant="outline">Export XLSX</Button>
+          </a>
           {can(ctx.role, "dividend.manage") && (
             <Link href="/dividends">
               <Button variant="success">Declare {naira(pl.surplusOrDeficit)} as this year&apos;s surplus →</Button>
