@@ -20,7 +20,7 @@ import {
 import type { Ctx } from "@/lib/auth/context";
 import type { DividendClaimStatus } from "@prisma/client";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
-import { getDeclaration } from "./dividends";
+import { getDeclaration, listDeclarations } from "./dividends";
 import {
   getCashFlowStatement,
   getTrialBalance,
@@ -703,6 +703,32 @@ export async function exportCashFlowXlsx(ctx: Ctx, year: number): Promise<Buffer
     amount: cf.check ?? "Not recorded (no opening balance)",
   });
 
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportDividendDeclarationsXlsx(ctx: Ctx): Promise<Buffer> {
+  const declarations = await listDeclarations(ctx);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Dividend Declarations");
+  ws.columns = [
+    { header: "Year", key: "year", width: 10 },
+    { header: "Declared Surplus", key: "declaredSurplus", width: 20 },
+    { header: "Dividend Amount", key: "dividendAmount", width: 20 },
+    { header: "Members", key: "members", width: 12 },
+    { header: "Method", key: "method", width: 24 },
+    { header: "Status", key: "status", width: 14 },
+  ];
+  for (const d of declarations) {
+    ws.addRow({
+      year: d.year,
+      declaredSurplus: num(d.declaredSurplus),
+      dividendAmount: num(d.dividendAmount),
+      members: d._count.allocations,
+      method: d.distributionMethod === "AUTOMATIC_BANK" ? "Automatic Bank Payment" : "Member Claim-Based",
+      status: d.status,
+    });
+  }
   styleHeader(ws);
   return toBuffer(wb);
 }

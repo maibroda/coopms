@@ -37,13 +37,21 @@ export default async function DividendsPage() {
             Surplus appropriation and per-member dividend declarations, one per financial year.
           </p>
         </div>
-        {can(ctx.role, "dividend.manage") && (
-          <Link href="/dividends/scenarios">
+        <div className="flex items-center gap-2">
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- file download via a route handler, not a page; the lint rule's route scan mistakes it for one because of the sibling dividends/[id] route */}
+          <a href="/api/exports/dividends">
             <Button variant="outline" size="sm">
-              Allocation scenarios
+              Export XLSX
             </Button>
-          </Link>
-        )}
+          </a>
+          {can(ctx.role, "dividend.manage") && (
+            <Link href="/dividends/scenarios">
+              <Button variant="outline" size="sm">
+                Allocation scenarios
+              </Button>
+            </Link>
+          )}
+        </div>
       </div>
 
       {approved.length > 0 && (
