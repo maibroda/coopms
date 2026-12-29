@@ -31,6 +31,7 @@ import {
   type ComparativeMovement,
 } from "./financials";
 import { getFixedAssetsAsOf } from "./fixedAssets";
+import { listAuditLog } from "./auditLog";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -825,6 +826,30 @@ export async function exportDividendClaimsXlsx(
       payRef: c.paymentReference ?? "",
       proofFile: c.proofOfPaymentFileName ?? "",
       note: c.status === "CANCELLED" ? `Cancelled by ${c.cancelledByName ?? "?"}: ${c.cancelReason ?? ""}` : (c.disputeNote ?? ""),
+    });
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportAuditLogXlsx(ctx: Ctx): Promise<Buffer> {
+  const entries = await listAuditLog(ctx, { take: 10000 });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Audit Log");
+  ws.columns = [
+    { header: "When", key: "when", width: 22 },
+    { header: "Actor", key: "actor", width: 24 },
+    { header: "Action", key: "action", width: 28 },
+    { header: "Entity Type", key: "entityType", width: 18 },
+    { header: "Entity ID", key: "entityId", width: 28 },
+  ];
+  for (const e of entries) {
+    ws.addRow({
+      when: e.createdAt.toLocaleString("en-NG"),
+      actor: e.actorName,
+      action: e.action.replace(/_/g, " "),
+      entityType: e.entityType,
+      entityId: e.entityId,
     });
   }
   styleHeader(ws);
