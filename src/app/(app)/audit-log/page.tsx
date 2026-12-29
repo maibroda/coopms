@@ -2,6 +2,7 @@ import { requirePage } from "@/lib/auth/session";
 import { listAuditLog } from "@/lib/services/auditLog";
 import { Card } from "@/components/ui/card";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
 
 export default async function AuditLogPage() {
   const ctx = await requirePage("audit.view");
@@ -9,11 +10,17 @@ export default async function AuditLogPage() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold">Audit Log</h1>
-        <p className="text-sm text-muted-foreground">
-          Append-only record of every balance-changing and approval action. Most recent 200 entries.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold">Audit Log</h1>
+          <p className="text-sm text-muted-foreground">
+            Append-only record of every balance-changing and approval action. Most recent 200 entries shown; the export covers up to
+            10,000.
+          </p>
+        </div>
+        <a href="/api/exports/audit-log">
+          <Button variant="outline">Export XLSX</Button>
+        </a>
       </div>
 
       <Card>
