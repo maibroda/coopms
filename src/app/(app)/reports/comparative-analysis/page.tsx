@@ -4,6 +4,7 @@ import { getCachedSettings } from "@/lib/services/settings";
 import { naira } from "@/lib/money";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
 import { PrintButton } from "@/components/print-button";
 import { ReportPrintHeader } from "@/components/report-print-header";
 import { YearPicker } from "@/components/year-picker";
@@ -72,6 +73,9 @@ export default async function ComparativeAnalysisPage({ searchParams }: { search
         </div>
         <div className="flex items-center gap-2">
           <YearPicker year={year} basePath="/reports/comparative-analysis" />
+          <a href={`/api/exports/reports/comparative-analysis?year=${year}`}>
+            <Button variant="outline">Export XLSX</Button>
+          </a>
           <PrintButton label="Print / Save as PDF" />
         </div>
       </div>

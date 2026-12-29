@@ -33,6 +33,9 @@ export default async function FinancialPositionPage({ searchParams }: { searchPa
           <Link href="/reports/fixed-assets">
             <Button variant="outline">Manage fixed assets</Button>
           </Link>
+          <a href={`/api/exports/reports/financial-position?year=${year}`}>
+            <Button variant="outline">Export XLSX</Button>
+          </a>
           <PrintButton label="Print / Save as PDF" />
         </div>
       </div>

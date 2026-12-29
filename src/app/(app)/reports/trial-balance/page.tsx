@@ -32,6 +32,9 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
           <Link href={`/reports/year-end-close?year=${year}`}>
             <Button variant="outline">Enter year-end figures</Button>
           </Link>
+          <a href={`/api/exports/reports/trial-balance?year=${year}`}>
+            <Button variant="outline">Export XLSX</Button>
+          </a>
           <PrintButton label="Print / Save as PDF" />
         </div>
       </div>

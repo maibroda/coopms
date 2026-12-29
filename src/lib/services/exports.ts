@@ -21,7 +21,16 @@ import type { Ctx } from "@/lib/auth/context";
 import type { DividendClaimStatus } from "@prisma/client";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
 import { getDeclaration } from "./dividends";
-import { getCashFlowStatement } from "./financials";
+import {
+  getCashFlowStatement,
+  getTrialBalance,
+  getTradingAccount,
+  getProfitOrLoss,
+  getStatementOfFinancialPosition,
+  getComparativeAnalysis,
+  type ComparativeMovement,
+} from "./financials";
+import { getFixedAssetsAsOf } from "./fixedAssets";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -463,6 +472,192 @@ export async function exportSalesReportXlsx(ctx: Ctx, window: ReportWindow): Pro
     paid: report.totals.amountPaid,
     outstanding: report.totals.outstandingReceivable,
   });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportTrialBalanceXlsx(ctx: Ctx, year: number): Promise<Buffer> {
+  const tb = await getTrialBalance(ctx, year);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Trial Balance ${year}`);
+  ws.columns = [
+    { header: "Particulars", key: "label", width: 40 },
+    { header: "Debit", key: "debit", width: 18 },
+    { header: "Credit", key: "credit", width: 18 },
+  ];
+  for (const l of tb.lines) {
+    ws.addRow({ label: l.label, debit: l.debit || null, credit: l.credit || null });
+  }
+  ws.addRow({ label: "Total", debit: tb.totalDebit, credit: tb.totalCredit }).font = { bold: true };
+  ws.addRow({});
+  ws.addRow({ label: "Debit/credit difference (not expected to be zero — see Statement of Financial Position for the real balancing check)", debit: tb.debitCreditDifference });
+
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportProfitAndLossXlsx(ctx: Ctx, year: number): Promise<Buffer> {
+  const [trading, pl] = await Promise.all([getTradingAccount(ctx, year), getProfitOrLoss(ctx, year)]);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Profit or Loss ${year}`);
+  ws.columns = [
+    { header: "Particulars", key: "label", width: 44 },
+    { header: "Amount", key: "amount", width: 20 },
+  ];
+
+  ws.addRow({ label: "Trading Account" }).font = { bold: true };
+  ws.addRow({ label: "Sales of commodities", amount: trading.salesOfCommodities });
+  ws.addRow({ label: "Purchases of commodities (COGAFS)", amount: trading.purchasesOfCommodities });
+  ws.addRow({ label: "Less: closing stock", amount: trading.closingStock });
+  ws.addRow({ label: "Cost of sales", amount: trading.costOfSales });
+  ws.addRow({ label: "Trading surplus (transfer to consumer operations)", amount: trading.tradingSurplus }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Income" }).font = { bold: true };
+  ws.addRow({ label: "Trading surplus", amount: pl.tradingSurplus });
+  ws.addRow({ label: "Interest on loans — normal", amount: pl.interestOnLoansNormal });
+  ws.addRow({ label: "Interest on loans — land", amount: pl.interestOnLoansLand });
+  ws.addRow({ label: "TOTAL INCOME", amount: pl.totalIncome }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Expenses" }).font = { bold: true };
+  for (const e of pl.expenses) {
+    ws.addRow({ label: e.label, amount: e.amount });
+  }
+  ws.addRow({ label: "Audit & supervision fee (1% of total income)", amount: pl.auditSupervisionFee });
+  ws.addRow({ label: "TOTAL EXPENSES", amount: pl.totalExpenses }).font = { bold: true };
+  ws.addRow({ label: "SURPLUS OR DEFICIT", amount: pl.surplusOrDeficit }).font = { bold: true };
+
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportFinancialPositionXlsx(ctx: Ctx, year: number): Promise<Buffer> {
+  const sofp = await getStatementOfFinancialPosition(ctx, year);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Financial Position ${year}`);
+  ws.columns = [
+    { header: "Particulars", key: "label", width: 44 },
+    { header: "Amount", key: "amount", width: 20 },
+  ];
+
+  ws.addRow({ label: "Assets" }).font = { bold: true };
+  ws.addRow({ label: "Loan to members — normal", amount: sofp.assets.loanToMembersNormal });
+  ws.addRow({ label: "Loan to members — other", amount: sofp.assets.loanToMembersOther });
+  ws.addRow({ label: "Trade debtors", amount: sofp.assets.tradeDebtors });
+  ws.addRow({ label: "Land debtors", amount: sofp.assets.landDebtors });
+  ws.addRow({ label: "Fixed assets (net book value)", amount: sofp.assets.fixedAssetsNetBookValue });
+  for (const b of sofp.assets.bankBalances) {
+    ws.addRow({ label: `Bank balance — ${b.name}`, amount: b.balance });
+  }
+  ws.addRow({ label: "TOTAL ASSETS", amount: sofp.assets.totalAssets }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Equities" }).font = { bold: true };
+  ws.addRow({ label: "Members' ordinary savings", amount: sofp.equities.membersOrdinarySavings });
+  ws.addRow({ label: "Members' special savings", amount: sofp.equities.membersSpecialSavings });
+  ws.addRow({ label: "Land deposit", amount: sofp.equities.landDeposit });
+  ws.addRow({ label: "Reserve fund", amount: sofp.equities.reserveFund });
+  ws.addRow({ label: "Education fund", amount: sofp.equities.educationFund });
+  ws.addRow({ label: "TOTAL EQUITIES", amount: sofp.equities.totalEquities }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Liabilities" }).font = { bold: true };
+  ws.addRow({ label: "Provision for audit & supervision fee", amount: sofp.liabilities.provisionForAsf });
+  ws.addRow({ label: "Provision for dividend", amount: sofp.liabilities.provisionForDividend });
+  ws.addRow({ label: "Provision for honorarium", amount: sofp.liabilities.provisionForHonorarium });
+  ws.addRow({ label: "Provision for meeting expenses", amount: sofp.liabilities.provisionForMeetingExpenses });
+  ws.addRow({ label: "TOTAL LIABILITIES", amount: sofp.liabilities.totalLiabilities }).font = { bold: true };
+  ws.addRow({ label: "TOTAL EQUITIES & LIABILITIES", amount: sofp.equities.totalEquities + sofp.liabilities.totalLiabilities }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Balancing check (Assets − (Equities + Liabilities))", amount: sofp.check }).font = { bold: true };
+
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+function comparativeRows(ws: ExcelJS.Worksheet, thisYear: ComparativeMovement, lastYear: ComparativeMovement) {
+  const rows: { label: string; key: keyof ComparativeMovement }[] = [
+    { label: "Balance to begin", key: "balanceToBegin" },
+    { label: "During the year", key: "duringYear" },
+    { label: "Less withdrawal / refund", key: "lessWithdrawalOrRefund" },
+    { label: "Balance to end", key: "balanceToEnd" },
+    { label: "Increase (decrease) over last year", key: "increaseDecrease" },
+  ];
+  for (const r of rows) {
+    ws.addRow({
+      label: r.label,
+      thisYear: thisYear[r.key],
+      lastYear: lastYear[r.key],
+      pctChange: r.key === "increaseDecrease" ? thisYear.percentChange : null,
+    });
+  }
+}
+
+export async function exportComparativeAnalysisXlsx(ctx: Ctx, year: number): Promise<Buffer> {
+  const comparative = await getComparativeAnalysis(ctx, year);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Comparative Analysis ${year}`);
+  ws.columns = [
+    { header: "Particulars", key: "label", width: 40 },
+    { header: String(year), key: "thisYear", width: 18 },
+    { header: String(year - 1), key: "lastYear", width: 18 },
+    { header: "% change", key: "pctChange", width: 14 },
+  ];
+
+  ws.addRow({ label: "Ordinary Savings" }).font = { bold: true };
+  comparativeRows(ws, comparative.savings.thisYear, comparative.savings.lastYear);
+  ws.addRow({});
+
+  ws.addRow({ label: "Loans" }).font = { bold: true };
+  comparativeRows(ws, comparative.loans.thisYear, comparative.loans.lastYear);
+  ws.addRow({});
+
+  ws.addRow({ label: `Comparative Financial Ratios (${year})` }).font = { bold: true };
+  ws.addRow({ label: "% of Expenses to Trading sales", thisYear: comparative.ratios.expenseToTradingSales });
+  ws.addRow({ label: "% of Net Surplus to Trading sales", thisYear: comparative.ratios.surplusToTradingSales });
+  ws.addRow({ label: "% of Loan Refund to Loan granted", thisYear: comparative.ratios.loanRefundToLoanGranted });
+  ws.addRow({ label: "% of Expenses to Net Surplus", thisYear: comparative.ratios.expenseToSurplus });
+
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportFixedAssetsXlsx(ctx: Ctx, year: number): Promise<Buffer> {
+  const summary = await getFixedAssetsAsOf(ctx, year);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Fixed Assets ${year}`);
+  ws.columns = [
+    { header: "Label", key: "label", width: 30 },
+    { header: "Category", key: "category", width: 18 },
+    { header: "Cost", key: "cost", width: 16 },
+    { header: "Accumulated Depreciation", key: "accumulatedDepreciation", width: 22 },
+    { header: "Net Book Value", key: "netBookValue", width: 18 },
+    { header: "Depreciation This Year", key: "depreciationChargeThisYear", width: 20 },
+    { header: "Status", key: "status", width: 12 },
+    { header: "Funding Source", key: "fundingSourceAccountName", width: 24 },
+  ];
+  for (const r of summary.rows) {
+    ws.addRow({
+      label: r.label,
+      category: r.category,
+      cost: r.cost,
+      accumulatedDepreciation: r.accumulatedDepreciation,
+      netBookValue: r.netBookValue,
+      depreciationChargeThisYear: r.depreciationChargeThisYear,
+      status: r.status,
+      fundingSourceAccountName: r.fundingSourceAccountName,
+    });
+  }
+  ws.addRow({
+    label: "Total",
+    cost: summary.totalCost,
+    accumulatedDepreciation: summary.totalAccumulatedDepreciation,
+    netBookValue: summary.totalNetBookValue,
+    depreciationChargeThisYear: summary.totalDepreciationChargeThisYear,
+  }).font = { bold: true };
+
   styleHeader(ws);
   return toBuffer(wb);
 }

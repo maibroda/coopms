@@ -6,6 +6,7 @@ import { FixedAssetRegister } from "@/components/forms/fixed-asset-form";
 import { FixedAssetImportForm } from "@/components/forms/fixed-asset-import-form";
 import { YearPicker } from "@/components/year-picker";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 
 export default async function FixedAssetsPage({ searchParams }: { searchParams: Promise<{ year?: string }> }) {
   const ctx = await requirePage("reports.view");
@@ -27,7 +28,12 @@ export default async function FixedAssetsPage({ searchParams }: { searchParams: 
             record.
           </p>
         </div>
-        <YearPicker year={year} basePath="/reports/fixed-assets" />
+        <div className="flex items-center gap-2">
+          <YearPicker year={year} basePath="/reports/fixed-assets" />
+          <a href={`/api/exports/reports/fixed-assets?year=${year}`}>
+            <Button variant="outline">Export XLSX</Button>
+          </a>
+        </div>
       </div>
 
       {!canManage && <p className="text-sm text-muted-foreground">You can view this register — only an Admin or Treasurer can add, dispose of, or remove assets.</p>}
