@@ -22,6 +22,7 @@ import {
   BookOpen,
   Mail,
   Receipt,
+  UserCog,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -44,6 +45,7 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   BookOpen,
   Mail,
   Receipt,
+  UserCog,
 };
 
 function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => void }) {
