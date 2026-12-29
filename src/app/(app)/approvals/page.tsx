@@ -203,10 +203,7 @@ export default async function ApprovalsPage() {
                 <TD>{a.category.replace(/_/g, " ")}</TD>
                 <TD>{naira(a.acquisitionCost)}</TD>
                 <TD>
-                  <ApproveRejectButtons
-                    onApprove={() => approveAssetAcquisitionAction(a.id)}
-                    onReject={(reason) => rejectAssetAcquisitionAction(a.id, reason)}
-                  />
+                  <ApproveRejectButtons onApprove={approveAssetAcquisitionAction.bind(null, a.id)} onReject={rejectAssetAcquisitionAction.bind(null, a.id)} />
                 </TD>
               </TR>
             ))}
@@ -248,10 +245,7 @@ export default async function ApprovalsPage() {
                 </TD>
                 <TD>{a.unitsRequested}</TD>
                 <TD>
-                  <ApproveRejectButtons
-                    onApprove={() => approveAssetApplicationAction(a.id)}
-                    onReject={(reason) => rejectAssetApplicationAction(a.id, reason)}
-                  />
+                  <ApproveRejectButtons onApprove={approveAssetApplicationAction.bind(null, a.id)} onReject={rejectAssetApplicationAction.bind(null, a.id)} />
                 </TD>
               </TR>
             ))}
