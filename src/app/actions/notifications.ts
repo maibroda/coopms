@@ -22,3 +22,14 @@ export async function markAllNotificationsReadAction() {
     ["/notifications"],
   );
 }
+
+export async function retryNotificationDeliveryAction(id: string) {
+  return act(
+    "settings.manage",
+    async (ctx) => {
+      await svc.retryNotificationDelivery(ctx, id);
+      return { message: "Retried — delivered." };
+    },
+    ["/notification-log"],
+  );
+}

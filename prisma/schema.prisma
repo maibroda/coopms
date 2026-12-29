@@ -1092,6 +1092,14 @@ model NotificationDelivery {
   memberId   String?
   userId     String?
   createdAt  DateTime                   @default(now())
+  // The message actually sent, kept so a FAILED row can be retried later without re-deriving it
+  // from whatever triggered the original send. Nullable because rows written before this column
+  // existed have no content to retry — those just can't offer a Retry action.
+  title      String?
+  body       String?
+  // Set when this row is a resend of an earlier FAILED delivery, pointing at that original row.
+  // Lets the log show a retry as what it is rather than an unrelated new attempt.
+  retryOfId  String?
 
   @@index([createdAt])
   @@index([memberId])
