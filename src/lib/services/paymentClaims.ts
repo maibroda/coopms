@@ -69,6 +69,24 @@ export async function listMyPaymentClaims(ctx: Ctx) {
   return db.paymentClaim.findMany({ where: { memberId: ctx.memberId }, include: { loan: true }, orderBy: { submittedAt: "desc" } });
 }
 
+/** Every claim ever submitted, any status — closes the gap where a claim leaving the Approvals
+ * queue (once confirmed or rejected) became invisible to staff. `reviewedById` carries no Prisma
+ * relation, so the reviewer's name is resolved with a follow-up lookup rather than an `include`. */
+export async function listPaymentClaims(ctx: Ctx, opts: { take?: number } = {}) {
+  requirePerm(ctx, "payments.manage");
+  const claims = await db.paymentClaim.findMany({
+    include: { member: true, loan: true },
+    orderBy: { submittedAt: "desc" },
+    take: opts.take ?? 200,
+  });
+
+  const reviewerIds = [...new Set(claims.map((c) => c.reviewedById).filter((id): id is string => id != null))];
+  const reviewers = reviewerIds.length ? await db.user.findMany({ where: { id: { in: reviewerIds } }, select: { id: true, name: true } }) : [];
+  const reviewerName = new Map(reviewers.map((u) => [u.id, u.name]));
+
+  return claims.map((c) => ({ ...c, reviewerName: c.reviewedById ? (reviewerName.get(c.reviewedById) ?? null) : null }));
+}
+
 /** Verifying and crediting a claim: LOAN applies it as a manual repayment; SAVINGS tops up that month's contribution. */
 export async function confirmPaymentClaim(ctx: Ctx, claimId: string) {
   requirePerm(ctx, "payments.manage");

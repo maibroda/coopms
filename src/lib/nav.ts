@@ -15,7 +15,8 @@ export type NavIcon =
   | "FileText"
   | "MessageCircle"
   | "BookOpen"
-  | "Mail";
+  | "Mail"
+  | "Receipt";
 
 export interface NavItem {
   href: string;
@@ -27,6 +28,7 @@ export interface NavItem {
 export const NAV: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", perm: "dashboard.view", icon: "LayoutDashboard" },
   { href: "/approvals", label: "Approvals", perm: "approvals.manage", icon: "CheckCircle2" },
+  { href: "/payment-claims", label: "Payment Claims", perm: "payments.manage", icon: "Receipt" },
   { href: "/members", label: "Members", perm: "member.view", icon: "Users" },
   { href: "/loans", label: "Loans", perm: "loan.view", icon: "HandCoins" },
   { href: "/sales", label: "Product Sales", perm: "sale.view", icon: "ShoppingBag" },
