@@ -436,4 +436,25 @@ export async function getFixedAssetsAsOf(ctx: Ctx, year: number): Promise<FixedA
   };
 }
 
+export interface FixedAssetCashActivity {
+  acquisitionsCost: number;
+  disposalProceeds: number;
+}
+
+/** For the Cash Flow Statement (investing activities): cost of assets acquired, and proceeds
+ * from assets disposed, within `year` — distinct from getFixedAssetsAsOf's point-in-time NBV
+ * view, which doesn't expose raw acquisition/disposal cash flows. */
+export async function getFixedAssetCashActivity(ctx: Ctx, year: number): Promise<FixedAssetCashActivity> {
+  requireView(ctx);
+  const { start, end } = { start: new Date(Date.UTC(year, 0, 1)), end: new Date(Date.UTC(year, 11, 31)) };
+  const [acquired, disposed] = await Promise.all([
+    db.fixedAsset.aggregate({ _sum: { cost: true }, where: { acquisitionDate: { gte: start, lte: end } } }),
+    db.fixedAsset.aggregate({ _sum: { disposalProceeds: true }, where: { disposalDate: { gte: start, lte: end } } }),
+  ]);
+  return {
+    acquisitionsCost: round2(num(acquired._sum.cost)),
+    disposalProceeds: round2(num(disposed._sum.disposalProceeds)),
+  };
+}
+
 export type { FixedAsset };
