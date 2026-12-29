@@ -4,7 +4,7 @@ import { sendEmail, type SendResult } from "@/lib/email";
 import { sendSms } from "@/lib/sms";
 import type { Ctx } from "@/lib/auth/context";
 import type { NotificationCategory } from "@prisma/client";
-import { ROLE_PERMISSIONS, type Permission, type Role } from "@/lib/auth/permissions";
+import { ROLE_PERMISSIONS, can, ForbiddenError, type Permission, type Role } from "@/lib/auth/permissions";
 
 type NotifyInput = { category: NotificationCategory; title: string; body: string; linkHref?: string };
 
@@ -110,4 +110,34 @@ export async function markRead(ctx: Ctx, id: string) {
 
 export async function markAllRead(ctx: Ctx) {
   await db.notificationEvent.updateMany({ where: { userId: ctx.userId, readAt: null }, data: { readAt: new Date() } });
+}
+
+/** Every outbound email/SMS attempt — sent, skipped (provider not configured) or failed, with the
+ * provider's own error message. Staff-facing oversight of delivery, same gate as the Audit Log:
+ * a notification failing to send never blocks the action that triggered it (see `notify` above),
+ * so this is the only way to see it happened at all.
+ *
+ * `memberId`/`userId` carry no Prisma relation (NotificationDelivery has no DB-level foreign key
+ * to either), so recipient names are resolved here with two follow-up lookups instead of an
+ * `include`. */
+export async function listNotificationDeliveries(ctx: Ctx, opts: { take?: number } = {}) {
+  if (!can(ctx.role, "audit.view")) throw new ForbiddenError("audit.view");
+  const deliveries = await db.notificationDelivery.findMany({
+    orderBy: { createdAt: "desc" },
+    take: opts.take ?? 200,
+  });
+
+  const memberIds = [...new Set(deliveries.map((d) => d.memberId).filter((id): id is string => id != null))];
+  const userIds = [...new Set(deliveries.map((d) => d.userId).filter((id): id is string => id != null))];
+  const [members, users] = await Promise.all([
+    memberIds.length ? db.member.findMany({ where: { id: { in: memberIds } }, select: { id: true, fullName: true } }) : [],
+    userIds.length ? db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [],
+  ]);
+  const memberName = new Map(members.map((m) => [m.id, m.fullName]));
+  const userName = new Map(users.map((u) => [u.id, u.name]));
+
+  return deliveries.map((d) => ({
+    ...d,
+    recipientName: (d.memberId ? memberName.get(d.memberId) : undefined) ?? (d.userId ? userName.get(d.userId) : undefined) ?? null,
+  }));
 }

@@ -37,6 +37,9 @@ const STATUS_TONE: Record<string, Tone> = {
   OPEN: "amber",
   ESCALATED: "red",
   RESOLVED: "green",
+  SENT: "green",
+  SKIPPED: "gray",
+  FAILED: "red",
 };
 
 export function Badge({
