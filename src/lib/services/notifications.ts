@@ -2,13 +2,22 @@ import { db } from "@/lib/db";
 import { paginate, DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { sendEmail, type SendResult } from "@/lib/email";
 import { sendSms } from "@/lib/sms";
+import { logAudit } from "./auditLog";
 import type { Ctx } from "@/lib/auth/context";
 import type { NotificationCategory } from "@prisma/client";
 import { ROLE_PERMISSIONS, can, ForbiddenError, type Permission, type Role } from "@/lib/auth/permissions";
 
 type NotifyInput = { category: NotificationCategory; title: string; body: string; linkHref?: string };
 
-async function recordDelivery(channel: "EMAIL" | "SMS", target: string, category: NotificationCategory, recipient: { memberId?: string; userId?: string }, result: SendResult) {
+async function recordDelivery(
+  channel: "EMAIL" | "SMS",
+  target: string,
+  category: NotificationCategory,
+  recipient: { memberId?: string; userId?: string },
+  result: SendResult,
+  content: { title: string; body: string },
+  retryOfId?: string,
+) {
   await db.notificationDelivery.create({
     data: {
       channel,
@@ -19,6 +28,9 @@ async function recordDelivery(channel: "EMAIL" | "SMS", target: string, category
       error: result.error ?? null,
       memberId: recipient.memberId ?? null,
       userId: recipient.userId ?? null,
+      title: content.title,
+      body: content.body,
+      retryOfId: retryOfId ?? null,
     },
   });
 }
@@ -33,7 +45,7 @@ export async function notify(userId: string, input: NotifyInput) {
   });
   if (user?.email) {
     const result = await sendEmail({ to: user.email, subject: input.title, text: input.body });
-    await recordDelivery("EMAIL", user.email, input.category, { userId }, result);
+    await recordDelivery("EMAIL", user.email, input.category, { userId }, result, input);
   }
 }
 
@@ -55,7 +67,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput) {
     users.map(async (u) => {
       if (!u.email) return;
       const result = await sendEmail({ to: u.email, subject: input.title, text: input.body });
-      await recordDelivery("EMAIL", u.email, input.category, { userId: u.id }, result);
+      await recordDelivery("EMAIL", u.email, input.category, { userId: u.id }, result, input);
     }),
   );
 }
@@ -82,8 +94,8 @@ export async function notifyMember(memberId: string, input: NotifyInput) {
     member.email ? sendEmail({ to: member.email, subject: input.title, text: input.body }) : null,
     member.phone ? sendSms({ to: member.phone, message: `${input.title}: ${input.body}` }) : null,
   ]);
-  if (member.email && emailResult) await recordDelivery("EMAIL", member.email, input.category, { memberId }, emailResult);
-  if (member.phone && smsResult) await recordDelivery("SMS", member.phone, input.category, { memberId }, smsResult);
+  if (member.email && emailResult) await recordDelivery("EMAIL", member.email, input.category, { memberId }, emailResult, input);
+  if (member.phone && smsResult) await recordDelivery("SMS", member.phone, input.category, { memberId }, smsResult, input);
 }
 
 export async function listMine(ctx: Ctx, opts: { page: number; pageSize?: number }) {
@@ -140,4 +152,28 @@ export async function listNotificationDeliveries(ctx: Ctx, opts: { take?: number
     ...d,
     recipientName: (d.memberId ? memberName.get(d.memberId) : undefined) ?? (d.userId ? userName.get(d.userId) : undefined) ?? null,
   }));
+}
+
+/** Re-sends a FAILED delivery's exact original message. ADMIN-only — this is a live resend, not
+ * a view of what already happened, so it needs more than the `audit.view` the log page itself is
+ * gated on. Writes a new row (never mutates the original) so the log keeps showing the failure
+ * actually happened, with the retry linked to it via `retryOfId`. */
+export async function retryNotificationDelivery(ctx: Ctx, id: string) {
+  if (!can(ctx.role, "settings.manage")) throw new ForbiddenError("settings.manage");
+
+  const original = await db.notificationDelivery.findUniqueOrThrow({ where: { id } });
+  if (original.status !== "FAILED") throw new Error("Only a failed delivery can be retried.");
+  if (!original.title || !original.body) throw new Error("This delivery has no stored message content to retry.");
+
+  const content = { title: original.title, body: original.body };
+  const recipient = { memberId: original.memberId ?? undefined, userId: original.userId ?? undefined };
+  const result =
+    original.channel === "EMAIL"
+      ? await sendEmail({ to: original.target, subject: content.title, text: content.body })
+      : await sendSms({ to: original.target, message: `${content.title}: ${content.body}` });
+
+  await recordDelivery(original.channel, original.target, original.category, recipient, result, content, original.id);
+  await logAudit(ctx, { action: "NOTIFICATION_DELIVERY_RETRIED", entityType: "NotificationDelivery", entityId: id, after: { status: result.status } });
+
+  if (result.status !== "sent") throw new Error(result.error ?? "Retry did not send — the provider isn't configured.");
 }

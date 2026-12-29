@@ -1,16 +1,19 @@
 import { requirePage } from "@/lib/auth/session";
 import { listNotificationDeliveries } from "@/lib/services/notifications";
 import { getCachedSettings } from "@/lib/services/settings";
+import { can } from "@/lib/auth/permissions";
 import { Card } from "@/components/ui/card";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { PrintButton } from "@/components/print-button";
 import { ReportPrintHeader } from "@/components/report-print-header";
+import { RetryDeliveryButton } from "@/components/forms/retry-delivery-button";
 
 export default async function NotificationLogPage() {
   const ctx = await requirePage("audit.view");
   const [deliveries, settings] = await Promise.all([listNotificationDeliveries(ctx, { take: 200 }), getCachedSettings()]);
+  const canRetry = can(ctx.role, "settings.manage");
 
   return (
     <div className="space-y-4">
@@ -49,6 +52,7 @@ export default async function NotificationLogPage() {
                 <TH>Category</TH>
                 <TH>Status</TH>
                 <TH>Error</TH>
+                {canRetry && <TH className="no-print">Actions</TH>}
               </TR>
             </THead>
             <TBody>
@@ -63,11 +67,16 @@ export default async function NotificationLogPage() {
                     <StatusBadge status={d.status} />
                   </TD>
                   <TD className="text-xs text-muted-foreground">{d.error ?? ""}</TD>
+                  {canRetry && (
+                    <TD className="no-print">
+                      {d.status === "FAILED" && d.title && d.body ? <RetryDeliveryButton id={d.id} /> : null}
+                    </TD>
+                  )}
                 </TR>
               ))}
               {deliveries.length === 0 && (
                 <TR>
-                  <TD colSpan={7} className="py-8 text-center text-muted-foreground">
+                  <TD colSpan={canRetry ? 8 : 7} className="py-8 text-center text-muted-foreground">
                     No delivery attempts recorded yet.
                   </TD>
                 </TR>

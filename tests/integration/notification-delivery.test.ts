@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest
 import { db } from "@/lib/db";
 import { createUser } from "@/lib/services/auth";
 import { createMember } from "@/lib/services/members";
-import { notify, notifyMember, listNotificationDeliveries } from "@/lib/services/notifications";
+import { notify, notifyMember, listNotificationDeliveries, retryNotificationDelivery } from "@/lib/services/notifications";
 import { normalizeNigerianPhone } from "@/lib/sms";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -185,5 +185,50 @@ describe("Notification delivery (email/SMS scaffolding)", () => {
   it("listNotificationDeliveries refuses a role without audit.view", async () => {
     const memberCtx: Ctx = { userId: userWithLoginId, role: "MEMBER", name: "Has Login", email: "notifdelivery-member-a@test.local" };
     await expect(listNotificationDeliveries(memberCtx, { take: 10 })).rejects.toThrow();
+  });
+
+  it("retryNotificationDelivery re-sends a FAILED delivery's stored content and records a new SENT row linked via retryOfId", async () => {
+    vi.stubEnv("RESEND_API_KEY", "test-key");
+    vi.stubEnv("RESEND_FROM", "Cooperative <notifications@test.local>");
+    vi.spyOn(global, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({ message: "Invalid from address" }), { status: 422 }));
+
+    await notifyMember(memberWithLoginId, { category: "DIVIDEND_PAYMENT_FAILED", title: "Retry me", body: "First attempt fails." });
+    const failed = await db.notificationDelivery.findFirstOrThrow({
+      where: { memberId: memberWithLoginId, category: "DIVIDEND_PAYMENT_FAILED", channel: "EMAIL", status: "FAILED" },
+      orderBy: { createdAt: "desc" },
+    });
+
+    vi.spyOn(global, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({ id: "resend-retry-1" }), { status: 200 }));
+    await retryNotificationDelivery(adminCtx, failed.id);
+
+    const retryRow = await db.notificationDelivery.findFirstOrThrow({ where: { retryOfId: failed.id } });
+    expect(retryRow.status).toBe("SENT");
+    expect(retryRow.title).toBe("Retry me");
+    expect(retryRow.body).toBe("First attempt fails.");
+    expect(retryRow.memberId).toBe(memberWithLoginId);
+    expect(retryRow.providerId).toBe("resend-retry-1");
+
+    const untouchedOriginal = await db.notificationDelivery.findUniqueOrThrow({ where: { id: failed.id } });
+    expect(untouchedOriginal.status).toBe("FAILED");
+  });
+
+  it("retryNotificationDelivery refuses a role without settings.manage", async () => {
+    const failed = await db.notificationDelivery.create({
+      data: { channel: "EMAIL", target: "x@test.local", category: "DIVIDEND_DECLARED", status: "FAILED", title: "T", body: "B" },
+    });
+    const treasurerCtx: Ctx = { userId: adminCtx.userId, role: "TREASURER", name: "Treasurer", email: "t@test.local" };
+    await expect(retryNotificationDelivery(treasurerCtx, failed.id)).rejects.toThrow();
+  });
+
+  it("retryNotificationDelivery refuses a delivery that isn't FAILED, and one with no stored content", async () => {
+    const sent = await db.notificationDelivery.create({
+      data: { channel: "EMAIL", target: "x@test.local", category: "DIVIDEND_DECLARED", status: "SENT", title: "T", body: "B" },
+    });
+    await expect(retryNotificationDelivery(adminCtx, sent.id)).rejects.toThrow(/only a failed delivery/i);
+
+    const noContent = await db.notificationDelivery.create({
+      data: { channel: "EMAIL", target: "x@test.local", category: "DIVIDEND_DECLARED", status: "FAILED" },
+    });
+    await expect(retryNotificationDelivery(adminCtx, noContent.id)).rejects.toThrow(/no stored message content/i);
   });
 });
