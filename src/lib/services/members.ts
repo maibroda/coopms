@@ -60,6 +60,7 @@ export async function createMember(ctx: Ctx, input: MemberInput) {
 
   const member = await db.member.create({
     data: {
+      ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
       membershipNumber,
       firstName: input.firstName,
       middleName: input.middleName || null,
@@ -105,7 +106,9 @@ export async function createMember(ctx: Ctx, input: MemberInput) {
 
 export async function updateMember(ctx: Ctx, id: string, input: MemberInput) {
   requirePerm(ctx, "member.manage");
-  const before = await db.member.findUniqueOrThrow({ where: { id } });
+  const before = await db.member.findUniqueOrThrow({
+    where: { id, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) },
+  });
 
   const newSavings = input.openingSavingsBalance ?? 0;
   const newLoan = input.openingLoanBalance ?? 0;
@@ -120,7 +123,7 @@ export async function updateMember(ctx: Ctx, id: string, input: MemberInput) {
   }
 
   return db.member.update({
-    where: { id },
+    where: { id, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) },
     data: {
       firstName: input.firstName,
       middleName: input.middleName || null,
@@ -196,11 +199,15 @@ export async function setMemberStatus(ctx: Ctx, id: string, status: "ACTIVE" | "
     }
     await logAudit(ctx, { action: "MEMBER_DEACTIVATED", entityType: "Member", entityId: id, after: impact });
   }
-  return db.member.update({ where: { id }, data: { status } });
+  return db.member.update({
+    where: { id, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) },
+    data: { status },
+  });
 }
 
-function membersWhere(opts: { q?: string; status?: "ACTIVE" | "INACTIVE" }) {
+function membersWhere(ctx: Ctx, opts: { q?: string; status?: "ACTIVE" | "INACTIVE" }) {
   return {
+    ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
     status: opts.status,
     ...(opts.q
       ? {
@@ -216,7 +223,7 @@ function membersWhere(opts: { q?: string; status?: "ACTIVE" | "INACTIVE" }) {
 
 export async function listMembers(ctx: Ctx, opts: { q?: string; status?: "ACTIVE" | "INACTIVE" } = {}) {
   requirePerm(ctx, "member.view");
-  return db.member.findMany({ where: membersWhere(opts), orderBy: { fullName: "asc" } });
+  return db.member.findMany({ where: membersWhere(ctx, opts), orderBy: { fullName: "asc" } });
 }
 
 export async function listMembersPaginated(
@@ -224,7 +231,7 @@ export async function listMembersPaginated(
   opts: { q?: string; status?: "ACTIVE" | "INACTIVE"; page: number; pageSize: number },
 ): Promise<Paginated<Awaited<ReturnType<typeof listMembers>>[number]>> {
   requirePerm(ctx, "member.view");
-  const where = membersWhere(opts);
+  const where = membersWhere(ctx, opts);
   const [items, total] = await Promise.all([
     db.member.findMany({ where, orderBy: { fullName: "asc" }, skip: (opts.page - 1) * opts.pageSize, take: opts.pageSize }),
     db.member.count({ where }),
@@ -241,7 +248,9 @@ export async function totalSavings(memberId: string): Promise<number> {
 
 export async function memberSummary(ctx: Ctx, memberId: string) {
   requirePerm(ctx, "member.view");
-  const member = await db.member.findUniqueOrThrow({ where: { id: memberId } });
+  const member = await db.member.findUniqueOrThrow({
+    where: { id: memberId, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) },
+  });
   const [contributions, loans, sales] = await Promise.all([
     db.contribution.findMany({ where: { memberId }, orderBy: { month: "asc" } }),
     db.loan.findMany({ where: { memberId }, orderBy: { createdAt: "desc" }, include: { repayments: { orderBy: { month: "asc" } } } }),

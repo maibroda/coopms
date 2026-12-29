@@ -19,6 +19,8 @@ export async function loginAction(_prev: { error?: string } | undefined, form: F
     name: user.name,
     email: user.email,
     memberId: user.memberId,
+    organizationId: user.organizationId,
+    isSuperuser: user.isSuperuser,
   });
   redirect(landingPath(user.role as Role));
 }
@@ -42,6 +44,8 @@ export async function signupAction(_prev: { error?: string } | undefined, form: 
     name: user.name,
     email: user.email,
     memberId: user.memberId,
+    organizationId: user.organizationId,
+    isSuperuser: user.isSuperuser,
   });
   redirect(landingPath(user.role as Role));
 }

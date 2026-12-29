@@ -13,6 +13,11 @@ function requirePerm(ctx: Ctx, perm: "loan.view" | "loan.manage" | "self.request
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export interface LoanInput {
   memberId: string;
   loanAmount: number;
@@ -138,6 +143,7 @@ export async function createLoan(ctx: Ctx, input: LoanInput) {
   const loan = await db.loan.create({
     data: {
       ...data,
+      ...orgScope(ctx),
       status: autoApprove ? "ACTIVE" : "PENDING",
       requestedById: ctx.userId,
       isExceptionRequest: isException,
@@ -162,7 +168,7 @@ export async function requestLoan(ctx: Ctx, input: Omit<LoanInput, "memberId">) 
   const { isException } = await resolveEligibility(full);
   const data = buildLoanData(full);
   const loan = await db.loan.create({
-    data: { ...data, status: "PENDING", requestedById: ctx.userId, isExceptionRequest: isException, exceptionReason: isException ? input.exceptionReason!.trim() : null },
+    data: { ...data, ...orgScope(ctx), status: "PENDING", requestedById: ctx.userId, isExceptionRequest: isException, exceptionReason: isException ? input.exceptionReason!.trim() : null },
   });
   await logAudit(ctx, {
     action: isException ? "LOAN_EXCEPTION_REQUESTED" : "LOAN_REQUESTED_BY_MEMBER",
@@ -189,11 +195,11 @@ async function assertCanReview(ctx: Ctx, requestedById: string | null, isExcepti
 
 export async function listPendingLoans(ctx: Ctx) {
   requirePerm(ctx, "approvals.manage");
-  return db.loan.findMany({ where: { status: "PENDING" }, include: { member: true }, orderBy: { createdAt: "asc" } });
+  return db.loan.findMany({ where: { status: "PENDING", ...orgScope(ctx) }, include: { member: true }, orderBy: { createdAt: "asc" } });
 }
 
 export async function approveLoan(ctx: Ctx, loanId: string) {
-  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId } });
+  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId, ...orgScope(ctx) } });
   if (loan.status !== "PENDING") throw new Error("Only pending loans can be approved.");
   await assertCanReview(ctx, loan.requestedById, loan.isExceptionRequest);
   if (!loan.isExceptionRequest) {
@@ -206,7 +212,7 @@ export async function approveLoan(ctx: Ctx, loanId: string) {
     }
   }
   const updated = await db.loan.update({
-    where: { id: loanId },
+    where: { id: loanId, ...orgScope(ctx) },
     data: { status: "ACTIVE", approvedById: ctx.userId, approvedAt: new Date() },
   });
   await logAudit(ctx, { action: "LOAN_APPROVED", entityType: "Loan", entityId: loanId, before: loan, after: updated });
@@ -214,11 +220,11 @@ export async function approveLoan(ctx: Ctx, loanId: string) {
 }
 
 export async function rejectLoan(ctx: Ctx, loanId: string, reason: string) {
-  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId } });
+  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId, ...orgScope(ctx) } });
   if (loan.status !== "PENDING") throw new Error("Only pending loans can be rejected.");
   await assertCanReview(ctx, loan.requestedById, loan.isExceptionRequest);
   const updated = await db.loan.update({
-    where: { id: loanId },
+    where: { id: loanId, ...orgScope(ctx) },
     data: { status: "REJECTED", approvedById: ctx.userId, approvedAt: new Date(), rejectionReason: reason },
   });
   await logAudit(ctx, { action: "LOAN_REJECTED", entityType: "Loan", entityId: loanId, before: loan, after: updated });
@@ -241,7 +247,7 @@ export async function restructureLoan(
   newTerms: { interestRate: number; durationMonths: number; repaymentType: RepaymentType; startMonth: string },
 ) {
   requirePerm(ctx, "loan.manage");
-  const oldLoan = await db.loan.findUniqueOrThrow({ where: { id: loanId } });
+  const oldLoan = await db.loan.findUniqueOrThrow({ where: { id: loanId, ...orgScope(ctx) } });
   if (oldLoan.status !== "ACTIVE") throw new Error("Only active loans can be restructured.");
   if (num(oldLoan.outstandingBalance) <= 0) throw new Error("This loan has no remaining balance to restructure.");
 
@@ -257,9 +263,9 @@ export async function restructureLoan(
   });
 
   const [, newLoan] = await db.$transaction([
-    db.loan.update({ where: { id: loanId }, data: { status: "RESTRUCTURED" } }),
+    db.loan.update({ where: { id: loanId, ...orgScope(ctx) }, data: { status: "RESTRUCTURED" } }),
     db.loan.create({
-      data: { ...data, status: "ACTIVE", requestedById: ctx.userId, approvedById: ctx.userId, approvedAt: new Date(), restructuredFromLoanId: loanId },
+      data: { ...data, ...orgScope(ctx), status: "ACTIVE", requestedById: ctx.userId, approvedById: ctx.userId, approvedAt: new Date(), restructuredFromLoanId: loanId },
     }),
   ]);
 
@@ -287,7 +293,7 @@ export async function adjustLoan(
   newTerms: { loanAmount: number; interestRate: number; durationMonths: number; repaymentType: RepaymentType; startMonth: string },
 ) {
   if (ctx.role !== "ADMIN") throw new ForbiddenError("loan.manage");
-  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId } });
+  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId, ...orgScope(ctx) } });
   if (loan.status !== "ACTIVE" && loan.status !== "PENDING") {
     throw new Error("Only active or pending loans can be adjusted — restructure a completed/defaulted loan instead if needed.");
   }
@@ -307,7 +313,7 @@ export async function adjustLoan(
   const newOutstanding = Math.max(round2(data.totalRepayment - totalPaid), 0);
 
   const updated = await db.loan.update({
-    where: { id: loanId },
+    where: { id: loanId, ...orgScope(ctx) },
     data: { ...data, outstandingBalance: newOutstanding, status: newOutstanding <= 0 ? "COMPLETED" : loan.status },
   });
 
@@ -340,7 +346,7 @@ export async function adjustLoan(
  */
 export async function recomputeEarlyPayoff(ctx: Ctx, loanId: string, asOfDate?: string) {
   requirePerm(ctx, "loan.manage");
-  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId } });
+  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId, ...orgScope(ctx) } });
   if (loan.status !== "ACTIVE") throw new Error("Only active loans can be recomputed for early payoff.");
 
   const asOf = asOfDate ? new Date(asOfDate) : new Date();
@@ -362,7 +368,7 @@ export async function recomputeEarlyPayoff(ctx: Ctx, loanId: string, asOfDate?: 
     throw new Error("No early-payoff rebate applies — the loan's current balance already reflects interest accrued to date.");
   }
 
-  const updated = await db.loan.update({ where: { id: loanId }, data: { outstandingBalance: newOutstanding } });
+  const updated = await db.loan.update({ where: { id: loanId, ...orgScope(ctx) }, data: { outstandingBalance: newOutstanding } });
   await logAudit(ctx, {
     action: "LOAN_EARLY_PAYOFF_RECOMPUTED",
     entityType: "Loan",
@@ -411,7 +417,7 @@ export async function getLoanAgeAnalysis(ctx: Ctx): Promise<LoanAgeAnalysis> {
   requirePerm(ctx, "loan.view");
   const today = new Date();
   const loans = await db.loan.findMany({
-    where: { status: "ACTIVE" },
+    where: { status: "ACTIVE", ...orgScope(ctx) },
     include: { _count: { select: { repayments: true } }, member: { select: { id: true, fullName: true } } },
   });
 
@@ -443,7 +449,7 @@ export async function getLoanAgeAnalysis(ctx: Ctx): Promise<LoanAgeAnalysis> {
 export async function listLoans(ctx: Ctx, opts: { memberId?: string; status?: string } = {}) {
   requirePerm(ctx, "loan.view");
   return db.loan.findMany({
-    where: { memberId: opts.memberId, status: opts.status as any },
+    where: { memberId: opts.memberId, status: opts.status as any, ...orgScope(ctx) },
     include: { member: true },
     orderBy: { createdAt: "desc" },
   });
@@ -454,7 +460,7 @@ export async function listLoansPaginated(
   opts: { memberId?: string; status?: string; page: number; pageSize: number },
 ): Promise<Paginated<Awaited<ReturnType<typeof listLoans>>[number]>> {
   requirePerm(ctx, "loan.view");
-  const where = { memberId: opts.memberId, status: opts.status as any };
+  const where = { memberId: opts.memberId, status: opts.status as any, ...orgScope(ctx) };
   const [items, total] = await Promise.all([
     db.loan.findMany({ where, include: { member: true }, orderBy: { createdAt: "desc" }, skip: (opts.page - 1) * opts.pageSize, take: opts.pageSize }),
     db.loan.count({ where }),
@@ -465,21 +471,21 @@ export async function listLoansPaginated(
 export async function suspendLoan(ctx: Ctx, loanId: string, from: string, until: string) {
   requirePerm(ctx, "loan.manage");
   return db.loan.update({
-    where: { id: loanId },
+    where: { id: loanId, ...orgScope(ctx) },
     data: { suspendedFrom: new Date(from), suspendedUntil: new Date(until) },
   });
 }
 
 export async function resumeLoan(ctx: Ctx, loanId: string) {
   requirePerm(ctx, "loan.manage");
-  return db.loan.update({ where: { id: loanId }, data: { suspendedFrom: null, suspendedUntil: null } });
+  return db.loan.update({ where: { id: loanId, ...orgScope(ctx) }, data: { suspendedFrom: null, suspendedUntil: null } });
 }
 
 // RESTRUCTURED is set only via restructureLoan(), which gives it real new-terms behavior —
 // not offered here, so a loan can't be waved into that status with nothing behind it.
 export async function markLoanStatus(ctx: Ctx, loanId: string, status: "DEFAULTED" | "ACTIVE") {
   requirePerm(ctx, "loan.manage");
-  return db.loan.update({ where: { id: loanId }, data: { status } });
+  return db.loan.update({ where: { id: loanId, ...orgScope(ctx) }, data: { status } });
 }
 
 /**
@@ -502,7 +508,7 @@ export async function recordManualLoanRepayment(
 ) {
   requirePerm(ctx, "loan.manage");
   if (input.amount <= 0) throw new Error("Amount must be greater than zero.");
-  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId } });
+  const loan = await db.loan.findUniqueOrThrow({ where: { id: loanId, ...orgScope(ctx) } });
   if (loan.status !== "ACTIVE") throw new Error("Only active loans can receive a repayment.");
 
   const applied = Math.min(round2(input.amount), num(loan.outstandingBalance));
@@ -528,10 +534,11 @@ export async function recordManualLoanRepayment(
         source: "MANUAL",
         reference: input.reference || null,
         recordedById: ctx.userId,
+        ...orgScope(ctx),
       },
     }),
     db.loan.update({
-      where: { id: loanId },
+      where: { id: loanId, ...orgScope(ctx) },
       data: { outstandingBalance: balanceAfter, status: balanceAfter <= 0 ? "COMPLETED" : loan.status },
     }),
   ]);
