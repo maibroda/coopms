@@ -34,6 +34,7 @@ import { getFixedAssetsAsOf } from "./fixedAssets";
 import { listAuditLog } from "./auditLog";
 import { listComplaints } from "./complaints";
 import { listNotificationDeliveries } from "./notifications";
+import { listPaymentClaims } from "./paymentClaims";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -936,6 +937,38 @@ export async function exportNotificationLogXlsx(ctx: Ctx): Promise<Buffer> {
       category: d.category.replace(/_/g, " "),
       status: d.status,
       error: d.error ?? "",
+    });
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportPaymentClaimsXlsx(ctx: Ctx): Promise<Buffer> {
+  const claims = await listPaymentClaims(ctx, { take: 10000 });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Payment Claims");
+  ws.columns = [
+    { header: "Member", key: "member", width: 24 },
+    { header: "For", key: "for", width: 20 },
+    { header: "Amount", key: "amount", width: 16 },
+    { header: "Paid On", key: "paidOn", width: 14 },
+    { header: "Reference", key: "reference", width: 24 },
+    { header: "Submitted", key: "submittedAt", width: 18 },
+    { header: "Status", key: "status", width: 12 },
+    { header: "Reviewed By", key: "reviewerName", width: 20 },
+    { header: "Rejection Reason", key: "rejectionReason", width: 40 },
+  ];
+  for (const c of claims) {
+    ws.addRow({
+      member: c.member.fullName,
+      for: c.target === "LOAN" ? `Loan (${num(c.loan?.loanAmount ?? 0)})` : "Savings",
+      amount: num(c.amount),
+      paidOn: c.paidOn.toLocaleDateString("en-NG"),
+      reference: c.reference,
+      submittedAt: c.submittedAt.toLocaleString("en-NG"),
+      status: c.status,
+      reviewerName: c.reviewerName ?? "",
+      rejectionReason: c.rejectionReason ?? "",
     });
   }
   styleHeader(ws);
