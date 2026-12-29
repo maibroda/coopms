@@ -229,6 +229,8 @@ model Member {
   dividendAllocations       DividendAllocation[]
   dividendClaims            DividendClaim[]
   complaints                Complaint[]
+  assetApplications         AssetApplication[]
+  assetAllocationOwnerships AssetAllocationOwner[]
 
   @@unique([membershipNumber])
   @@index([organizationId])
@@ -1275,7 +1277,8 @@ model AssetAcquisition {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  units AssetUnit[]
+  units        AssetUnit[]
+  applications AssetApplication[]
 
   @@index([status])
   @@index([category])
@@ -1293,6 +1296,8 @@ model AssetUnit {
   status               AssetUnitStatus  @default(AVAILABLE)
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
+
+  allocations AssetAllocation[]
 
   @@unique([assetId, unitLabel])
   @@index([assetId])
@@ -1316,6 +1321,126 @@ model AssetDocument {
   createdAt    DateTime                @default(now())
 
   @@index([entityType, entityId])
+}
+
+// Admin-editable policy knobs for the Asset Acquisition & Member Ownership module — a dedicated
+// singleton (same getSettings/getCachedSettings/30s-cache pattern as CooperativeSettings) rather
+// than bloating the main settings model, since this feature's config shape is module-specific
+// (consistent with LoanProduct already being a separate table for the same reason). Interest
+// rate, admin charges, late-penalty rate and grace period are deferred to Phase 3, where they're
+// first used by the instalment schedule.
+model AssetPurchaseSettings {
+  id                   String   @id @default(cuid())
+  minMembershipMonths  Int      @default(6)
+  minSavingsBalance    Decimal  @default(0) @db.Decimal(14, 2)
+  blockIfLoanDefaulted Boolean  @default(true)
+  minDepositPercent    Decimal  @default(10) @db.Decimal(5, 2)
+  maxInstalmentMonths  Int      @default(60)
+  updatedById          String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+}
+
+enum AssetApplicationStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  WAITLISTED
+  ALLOCATED
+  CANCELLED
+}
+
+// A member's request to buy into an AssetAcquisition — reviewed under the same approvals.manage +
+// assetAcquisition.manage gate as the acquisition register itself (see assertCanReview in
+// assetApplications.ts). APPROVED/WAITLISTED applications are later turned into one AssetAllocation
+// per unit by allocateAsset(); ALLOCATED is set once that happens, so an application's lifecycle
+// here is distinct from (and ends where) AssetAllocation's begins.
+model AssetApplication {
+  id      String           @id @default(cuid())
+  assetId String
+  asset   AssetAcquisition @relation(fields: [assetId], references: [id])
+  memberId String
+  member   Member          @relation(fields: [memberId], references: [id])
+
+  unitsRequested        Int      @default(1)
+  proposedDepositAmount Decimal? @db.Decimal(14, 2)
+  applicantNote         String?
+
+  status AssetApplicationStatus @default(SUBMITTED)
+
+  requestedById   String
+  reviewedById    String?
+  reviewedByName  String?
+  reviewedAt      DateTime?
+  rejectionReason String?
+  waitlistNote    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  allocations AssetAllocation[]
+
+  @@index([assetId])
+  @@index([memberId])
+  @@index([status])
+}
+
+enum AssetAllocationStatus {
+  ACTIVE
+  CANCELLED
+}
+
+// One row per AssetUnit allocated against an approved/waitlisted AssetApplication — a multi-unit
+// application (unitsRequested > 1) produces one allocation per unit, keeping per-unit instalment
+// tracking (Phase 3) and ownership-stage tracking (Phase 5) uniformly per-unit. sellingPrice is
+// snapshotted at allocation time so a later change to the unit/asset price never reaches back into
+// an already-allocated purchase. Cancelling here (cancelAllocation) is only the operational
+// "undo a mistaken allocation, free the unit back up" path — full default/restructuring/refund
+// handling against money already paid in is Phase 4's job, not this one's.
+model AssetAllocation {
+  id            String           @id @default(cuid())
+  applicationId String
+  application   AssetApplication @relation(fields: [applicationId], references: [id])
+  unitId        String
+  unit          AssetUnit        @relation(fields: [unitId], references: [id])
+
+  sellingPrice Decimal                @db.Decimal(14, 2)
+  status       AssetAllocationStatus  @default(ACTIVE)
+
+  allocatedById      String
+  allocatedAt        DateTime  @default(now())
+  cancelledById      String?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  notes              String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owners AssetAllocationOwner[]
+
+  @@index([applicationId])
+  @@index([unitId])
+  @@index([status])
+}
+
+// Joint ownership — one row per co-owner of an AssetAllocation, shares expressed as a percentage
+// summing to 100 across the allocation. A single-buyer allocation still gets exactly one owner
+// row (isPrimary, 100%), the same "always the join table, never a shortcut for the common case"
+// convention AssetUnit uses for single-vs-multi-unit acquisitions.
+model AssetAllocationOwner {
+  id           String          @id @default(cuid())
+  allocationId String
+  allocation   AssetAllocation @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  memberId     String
+  member       Member          @relation(fields: [memberId], references: [id])
+  sharePercent Decimal         @db.Decimal(5, 2)
+  isPrimary    Boolean         @default(false)
+  createdAt    DateTime        @default(now())
+
+  @@unique([allocationId, memberId])
+  @@index([memberId])
 }
 
 enum NotificationChannel {
