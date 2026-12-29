@@ -32,6 +32,7 @@ import {
 } from "./financials";
 import { getFixedAssetsAsOf } from "./fixedAssets";
 import { listAuditLog } from "./auditLog";
+import { listComplaints } from "./complaints";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -876,6 +877,36 @@ export async function exportAuditLogXlsx(ctx: Ctx): Promise<Buffer> {
       action: e.action.replace(/_/g, " "),
       entityType: e.entityType,
       entityId: e.entityId,
+    });
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportComplaintsXlsx(ctx: Ctx): Promise<Buffer> {
+  const complaints = await listComplaints(ctx);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Complaints");
+  ws.columns = [
+    { header: "Member", key: "member", width: 24 },
+    { header: "Subject", key: "subject", width: 28 },
+    { header: "Description", key: "description", width: 40 },
+    { header: "Status", key: "status", width: 14 },
+    { header: "Filed", key: "createdAt", width: 18 },
+    { header: "Escalated", key: "escalatedAt", width: 18 },
+    { header: "Resolved", key: "resolvedAt", width: 18 },
+    { header: "Notes", key: "notes", width: 50 },
+  ];
+  for (const c of complaints) {
+    ws.addRow({
+      member: c.member.fullName,
+      subject: c.subject,
+      description: c.description,
+      status: c.status,
+      createdAt: c.createdAt.toLocaleString("en-NG"),
+      escalatedAt: c.escalatedAt ? c.escalatedAt.toLocaleString("en-NG") : "",
+      resolvedAt: c.resolvedAt ? c.resolvedAt.toLocaleString("en-NG") : "",
+      notes: c.notes.map((n) => `[${n.createdAt.toLocaleString("en-NG")}] ${n.authorName}: ${n.body}`).join(" | "),
     });
   }
   styleHeader(ws);

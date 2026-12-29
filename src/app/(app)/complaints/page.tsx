@@ -2,6 +2,7 @@ import { requirePage } from "@/lib/auth/session";
 import { listComplaints } from "@/lib/services/complaints";
 import { ComplaintList } from "@/components/forms/complaint-form";
 import { can } from "@/lib/auth/permissions";
+import { Button } from "@/components/ui/button";
 
 export default async function ComplaintsPage() {
   const ctx = await requirePage("complaint.view");
@@ -25,11 +26,18 @@ export default async function ComplaintsPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold">Complaints</h1>
-        <p className="text-sm text-muted-foreground">
-          Treasurer handles a complaint first; once escalated, only an Admin can act on it.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold">Complaints</h1>
+          <p className="text-sm text-muted-foreground">
+            Treasurer handles a complaint first; once escalated, only an Admin can act on it.
+          </p>
+        </div>
+        <a href="/api/exports/complaints">
+          <Button variant="outline" size="sm">
+            Export XLSX
+          </Button>
+        </a>
       </div>
 
       <section className="space-y-3">
