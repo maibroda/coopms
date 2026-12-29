@@ -142,6 +142,14 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               </CardContent>
             </Card>
           </Link>
+          <Link href="/reports/cash-flow">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Cash Flow Statement</p>
+                <p className="text-xs text-muted-foreground">Operating, investing and financing activities, reconciled to the bank balance.</p>
+              </CardContent>
+            </Card>
+          </Link>
         </div>
         <Link href="/reports/year-end-close" className="mt-2 inline-block text-xs text-primary underline">
           Enter this year&apos;s closing figures →

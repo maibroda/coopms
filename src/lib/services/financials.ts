@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { num, round2, sum } from "@/lib/money";
 import { logAudit } from "./auditLog";
 import { getSettings } from "./settings";
-import { getFixedAssetsAsOf } from "./fixedAssets";
+import { getFixedAssetsAsOf, getFixedAssetCashActivity } from "./fixedAssets";
 import { postJournalEntry, ensureFixedAssetAccounts, ACCUMULATED_DEPRECIATION_CODE, DEPRECIATION_EXPENSE_CODE } from "./ledger";
 import type { Ctx } from "@/lib/auth/context";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
@@ -325,6 +325,22 @@ async function loanPrincipalRepaidDuring(start: Date, end: Date): Promise<number
 async function loanInterestDuring(start: Date, end: Date): Promise<number> {
   const result = await db.loanRepayment.aggregate({ _sum: { interest: true }, where: { month: { gte: start, lte: end } } });
   return round2(num(result._sum.interest));
+}
+
+/** Cash actually paid out in dividends within [start, end]. DividendClaim has no amount of its
+ * own — the per-member figure lives on the sibling DividendAllocation (declarationId+memberId),
+ * so this joins PAID claims paid in the period to their allocation's totalDividend. */
+async function dividendsPaidDuring(start: Date, end: Date): Promise<number> {
+  const claims = await db.dividendClaim.findMany({
+    where: { status: "PAID", paymentDate: { gte: start, lte: end } },
+    select: { declarationId: true, memberId: true },
+  });
+  if (claims.length === 0) return 0;
+  const allocations = await db.dividendAllocation.findMany({
+    where: { OR: claims.map((c) => ({ declarationId: c.declarationId, memberId: c.memberId })) },
+    select: { totalDividend: true },
+  });
+  return round2(sum(allocations.map((a) => num(a.totalDividend))));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -691,4 +707,106 @@ export async function getTrialBalance(ctx: Ctx, year: number): Promise<TrialBala
   const totalDebit = sum(lines.map((l) => l.debit));
   const totalCredit = sum(lines.map((l) => l.credit));
   return { lines, totalDebit, totalCredit, debitCreditDifference: round2(totalDebit - totalCredit) };
+}
+
+// -------------------------------------------------------------------------------------------
+// Cash Flow Statement — indirect method. coopms has no transactional cash ledger (bank balances
+// are a manually-entered lump figure per year, see getBankBalances above), so this statement
+// EXPLAINS the already-known opening-to-closing bank balance movement via surplus/deficit,
+// non-cash add-backs and balance-sheet deltas; it never re-derives or verifies that movement
+// independently. `check` is shown, never forced to zero — same spirit as the Trial Balance's
+// debitCreditDifference. Loans/savings sit under Operating (the cooperative's core trading
+// activity, same framing as getComparativeAnalysis); fixed assets under Investing; dividends,
+// special savings and the land deposit under Financing.
+// -------------------------------------------------------------------------------------------
+
+export interface CashFlowStatement {
+  operating: {
+    surplusOrDeficit: number;
+    depreciationAddBack: number;
+    increaseInLoansToMembers: number;
+    increaseInTradeDebtors: number;
+    increaseInLandDebtors: number;
+    increaseInMembersOrdinarySavings: number;
+    netCashFromOperating: number;
+  };
+  investing: {
+    fixedAssetAcquisitions: number;
+    fixedAssetDisposalProceeds: number;
+    netCashFromInvesting: number;
+  };
+  financing: {
+    dividendsPaid: number;
+    increaseInMembersSpecialSavings: number;
+    increaseInLandDeposit: number;
+    netCashFromFinancing: number;
+  };
+  netIncreaseInCash: number;
+  /** null when year-1 has no recorded bank balance at all — a real "zero" is indistinguishable
+   * from "never entered" otherwise, so the UI must say so rather than show a misleading 0. */
+  cashAtStart: number | null;
+  cashAtEnd: number;
+  check: number | null;
+}
+
+export async function getCashFlowStatement(ctx: Ctx, year: number): Promise<CashFlowStatement> {
+  requireView(ctx);
+  const { start, end } = yearBounds(year);
+
+  const [pl, sofpThis, sofpLast, fixedAssets, fixedAssetCash, dividendsPaid, bankBalancesThis, bankBalancesLast, bankRowsLast] =
+    await Promise.all([
+      getProfitOrLoss(ctx, year),
+      getStatementOfFinancialPosition(ctx, year),
+      getStatementOfFinancialPosition(ctx, year - 1),
+      getFixedAssetsAsOf(ctx, year),
+      getFixedAssetCashActivity(ctx, year),
+      dividendsPaidDuring(start, end),
+      getBankBalances(ctx, year),
+      getBankBalances(ctx, year - 1),
+      db.bankAccountBalance.findFirst({ where: { year: year - 1 } }),
+    ]);
+
+  const loansThis = sofpThis.assets.loanToMembersNormal + sofpThis.assets.loanToMembersOther;
+  const loansLast = sofpLast.assets.loanToMembersNormal + sofpLast.assets.loanToMembersOther;
+
+  const operating = {
+    surplusOrDeficit: pl.surplusOrDeficit,
+    depreciationAddBack: fixedAssets.totalDepreciationChargeThisYear,
+    increaseInLoansToMembers: round2(loansThis - loansLast),
+    increaseInTradeDebtors: round2(sofpThis.assets.tradeDebtors - sofpLast.assets.tradeDebtors),
+    increaseInLandDebtors: round2(sofpThis.assets.landDebtors - sofpLast.assets.landDebtors),
+    increaseInMembersOrdinarySavings: round2(sofpThis.equities.membersOrdinarySavings - sofpLast.equities.membersOrdinarySavings),
+    netCashFromOperating: 0,
+  };
+  operating.netCashFromOperating = round2(
+    operating.surplusOrDeficit +
+      operating.depreciationAddBack -
+      operating.increaseInLoansToMembers -
+      operating.increaseInTradeDebtors -
+      operating.increaseInLandDebtors +
+      operating.increaseInMembersOrdinarySavings,
+  );
+
+  const investing = {
+    fixedAssetAcquisitions: -fixedAssetCash.acquisitionsCost,
+    fixedAssetDisposalProceeds: fixedAssetCash.disposalProceeds,
+    netCashFromInvesting: round2(-fixedAssetCash.acquisitionsCost + fixedAssetCash.disposalProceeds),
+  };
+
+  const financing = {
+    dividendsPaid: -dividendsPaid,
+    increaseInMembersSpecialSavings: round2(sofpThis.equities.membersSpecialSavings - sofpLast.equities.membersSpecialSavings),
+    increaseInLandDeposit: round2(sofpThis.equities.landDeposit - sofpLast.equities.landDeposit),
+    netCashFromFinancing: 0,
+  };
+  financing.netCashFromFinancing = round2(
+    financing.dividendsPaid + financing.increaseInMembersSpecialSavings + financing.increaseInLandDeposit,
+  );
+
+  const netIncreaseInCash = round2(operating.netCashFromOperating + investing.netCashFromInvesting + financing.netCashFromFinancing);
+  const cashAtEnd = round2(sum(bankBalancesThis.map((b) => b.balance)));
+  const cashAtStart = bankRowsLast ? round2(sum(bankBalancesLast.map((b) => b.balance))) : null;
+  const check = cashAtStart != null ? round2(cashAtEnd - cashAtStart - netIncreaseInCash) : null;
+
+  return { operating, investing, financing, netIncreaseInCash, cashAtStart, cashAtEnd, check };
 }
