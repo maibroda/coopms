@@ -19,11 +19,11 @@ export { SUSPENSE_ACCOUNT_CODE };
 function requireView(ctx: Ctx) {
   if (!can(ctx.role, "reports.view")) throw new ForbiddenError("reports.view");
 }
-function requireManage(ctx: Ctx) {
+export function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "fixedAsset.manage")) throw new ForbiddenError("fixedAsset.manage");
 }
 
-async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
+export async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
   const account = await tx.account.findUniqueOrThrow({ where: { code } });
   return account.id;
 }
@@ -94,7 +94,7 @@ export interface FixedAssetInput {
   fundingSourceNote?: string | null;
 }
 
-function validateFixedAssetInput(input: FixedAssetInput) {
+export function validateFixedAssetInput(input: FixedAssetInput) {
   if (!input.label.trim()) throw new Error("Asset label is required.");
   if (!(input.cost > 0)) throw new Error("Cost must be greater than zero.");
   if (input.salvageValue < 0) throw new Error("Salvage value cannot be negative.");
@@ -122,7 +122,7 @@ function validateFixedAssetInput(input: FixedAssetInput) {
 /** The funding source must be a real, active account of the right kind — never Income/Expense —
  * and the suspense account specifically needs a note naming who will resolve it and why, per the
  * rule that suspense is never a silent permanent balancing entry. */
-async function validateFundingSource(tx: Db | Prisma.TransactionClient, input: FixedAssetInput) {
+export async function validateFundingSource(tx: Db | Prisma.TransactionClient, input: FixedAssetInput) {
   const account = await tx.account.findUnique({ where: { id: input.fundingSourceAccountId } });
   if (!account || !account.isActive) throw new Error("The selected funding source account could not be found or is inactive.");
   if (account.type === "INCOME" || account.type === "EXPENSE") {
@@ -153,56 +153,60 @@ export async function listFixedAssets(ctx: Ctx) {
   return db.fixedAsset.findMany({ orderBy: { acquisitionDate: "asc" } });
 }
 
+/** The body of createFixedAsset, parametrized over a transaction client so a bulk importer can
+ * run many of these inside one shared transaction (atomic all-or-nothing) instead of each asset
+ * committing on its own. */
+export async function createFixedAssetInTx(tx: Prisma.TransactionClient, ctx: Ctx, input: FixedAssetInput): Promise<FixedAsset> {
+  await ensureFixedAssetAccounts(tx);
+  await validateFundingSource(tx, input);
+  // Deliberately no assertNotLocked here on the acquisition date: a historical asset can always
+  // be registered later, even one acquired in an already-closed year — reports compute live and
+  // will pick it up regardless (see tests/integration/financials.test.ts). Only editing or
+  // disposing of an asset that already fed into a close is locked.
+
+  const asset = await tx.fixedAsset.create({
+    data: {
+      label: input.label.trim(),
+      category: input.category?.trim() || null,
+      acquisitionDate: input.acquisitionDate,
+      cost: round2(input.cost),
+      salvageValue: round2(input.salvageValue),
+      depreciationMethod: input.depreciationMethod,
+      usefulLifeYears: input.usefulLifeYears ?? null,
+      depreciationRatePercent: input.depreciationRatePercent ?? null,
+      fundingSourceAccountId: input.fundingSourceAccountId,
+      fundingSourceNote: input.fundingSourceNote?.trim() || null,
+      createdById: ctx.userId,
+    },
+  });
+
+  const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE);
+  // Posted dated today, not at the (possibly backdated/already-locked) acquisition date — the
+  // ledger entry records when the bookkeeping actually happened, same reasoning as never locking
+  // creation above. The true acquisition date is in the memo and on the asset record itself.
+  const entry = await postJournalEntry(
+    ctx,
+    {
+      entryDate: new Date(),
+      reference: asset.id,
+      memo: `Fixed asset acquired ${asset.acquisitionDate.toISOString().slice(0, 10)}: ${asset.label}`,
+      lines: [
+        { accountId: fixedAssetAccountId, debit: num(asset.cost), credit: 0 },
+        { accountId: input.fundingSourceAccountId, debit: 0, credit: num(asset.cost) },
+      ],
+    },
+    tx,
+  );
+
+  const posted = await tx.fixedAsset.update({ where: { id: asset.id }, data: { acquisitionJournalEntryId: entry.id } });
+  await logAudit(ctx, { action: "FIXED_ASSET_CREATED", entityType: "FixedAsset", entityId: posted.id, after: posted });
+  return posted;
+}
+
 export async function createFixedAsset(ctx: Ctx, input: FixedAssetInput) {
   requireManage(ctx);
   validateFixedAssetInput(input);
-
-  return db.$transaction(async (tx) => {
-    await ensureFixedAssetAccounts(tx);
-    await validateFundingSource(tx, input);
-    // Deliberately no assertNotLocked here on the acquisition date: a historical asset can always
-    // be registered later, even one acquired in an already-closed year — reports compute live and
-    // will pick it up regardless (see tests/integration/financials.test.ts). Only editing or
-    // disposing of an asset that already fed into a close is locked.
-
-    const asset = await tx.fixedAsset.create({
-      data: {
-        label: input.label.trim(),
-        category: input.category?.trim() || null,
-        acquisitionDate: input.acquisitionDate,
-        cost: round2(input.cost),
-        salvageValue: round2(input.salvageValue),
-        depreciationMethod: input.depreciationMethod,
-        usefulLifeYears: input.usefulLifeYears ?? null,
-        depreciationRatePercent: input.depreciationRatePercent ?? null,
-        fundingSourceAccountId: input.fundingSourceAccountId,
-        fundingSourceNote: input.fundingSourceNote?.trim() || null,
-        createdById: ctx.userId,
-      },
-    });
-
-    const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE);
-    // Posted dated today, not at the (possibly backdated/already-locked) acquisition date — the
-    // ledger entry records when the bookkeeping actually happened, same reasoning as never locking
-    // creation above. The true acquisition date is in the memo and on the asset record itself.
-    const entry = await postJournalEntry(
-      ctx,
-      {
-        entryDate: new Date(),
-        reference: asset.id,
-        memo: `Fixed asset acquired ${asset.acquisitionDate.toISOString().slice(0, 10)}: ${asset.label}`,
-        lines: [
-          { accountId: fixedAssetAccountId, debit: num(asset.cost), credit: 0 },
-          { accountId: input.fundingSourceAccountId, debit: 0, credit: num(asset.cost) },
-        ],
-      },
-      tx,
-    );
-
-    const posted = await tx.fixedAsset.update({ where: { id: asset.id }, data: { acquisitionJournalEntryId: entry.id } });
-    await logAudit(ctx, { action: "FIXED_ASSET_CREATED", entityType: "FixedAsset", entityId: posted.id, after: posted });
-    return posted;
-  });
+  return db.$transaction((tx) => createFixedAssetInTx(tx, ctx, input));
 }
 
 export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetInput) {

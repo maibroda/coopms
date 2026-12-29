@@ -3,7 +3,9 @@ import { can } from "@/lib/auth/permissions";
 import { getFixedAssetsAsOf } from "@/lib/services/fixedAssets";
 import { listAccounts } from "@/lib/services/ledger";
 import { FixedAssetRegister } from "@/components/forms/fixed-asset-form";
+import { FixedAssetImportForm } from "@/components/forms/fixed-asset-import-form";
 import { YearPicker } from "@/components/year-picker";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default async function FixedAssetsPage({ searchParams }: { searchParams: Promise<{ year?: string }> }) {
   const ctx = await requirePage("reports.view");
@@ -36,6 +38,22 @@ export default async function FixedAssetsPage({ searchParams }: { searchParams: 
         canManage={canManage}
         accounts={accounts.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type }))}
       />
+
+      {canManage && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Bulk import</CardTitle>
+            <p className="text-xs text-muted-foreground">
+              Onboard an existing asset list from a spreadsheet — creates new assets the same as &quot;Add asset&quot; above, done in
+              bulk. The whole file is validated before anything is created: if any row has a problem, nothing is added and every
+              problem row is listed so you can fix and re-upload.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <FixedAssetImportForm />
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
