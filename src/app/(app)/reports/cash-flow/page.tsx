@@ -4,6 +4,7 @@ import { getCachedSettings } from "@/lib/services/settings";
 import { naira } from "@/lib/money";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TFoot, TR, TD } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
 import { PrintButton } from "@/components/print-button";
 import { ReportPrintHeader } from "@/components/report-print-header";
 import { YearPicker } from "@/components/year-picker";
@@ -25,6 +26,9 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
         </div>
         <div className="flex items-center gap-2">
           <YearPicker year={year} basePath="/reports/cash-flow" />
+          <a href={`/api/exports/reports/cash-flow?year=${year}`}>
+            <Button variant="outline">Export XLSX</Button>
+          </a>
           <PrintButton label="Print / Save as PDF" />
         </div>
       </div>
