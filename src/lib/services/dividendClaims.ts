@@ -14,6 +14,11 @@ function requireSelf(ctx: Ctx) {
   return ctx.memberId;
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export function claimReference(declarationYear: number, memberId: string) {
   return `DIV-${declarationYear}-${memberId.slice(-6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
 }
@@ -21,7 +26,7 @@ export function claimReference(declarationYear: number, memberId: string) {
 export async function getMyClaims(ctx: Ctx) {
   const memberId = requireSelf(ctx);
   return db.dividendClaim.findMany({
-    where: { memberId },
+    where: { memberId, ...orgScope(ctx) },
     include: { declaration: { select: { year: true, approvedAt: true } } },
     orderBy: { createdAt: "desc" },
     omit: { proofOfPaymentData: true },
@@ -31,7 +36,7 @@ export async function getMyClaims(ctx: Ctx) {
 export async function getMyClaim(ctx: Ctx, claimId: string) {
   const memberId = requireSelf(ctx);
   const claim = await db.dividendClaim.findUniqueOrThrow({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     include: {
       declaration: { include: { scenarioSnapshots: true } },
       member: { select: { id: true } },
@@ -39,7 +44,7 @@ export async function getMyClaim(ctx: Ctx, claimId: string) {
   });
   if (claim.memberId !== memberId) throw new ForbiddenError("self.view");
   const allocation = await db.dividendAllocation.findUnique({
-    where: { declarationId_memberId: { declarationId: claim.declarationId, memberId } },
+    where: { declarationId_memberId: { declarationId: claim.declarationId, memberId }, ...orgScope(ctx) },
     include: { scenarioAllocations: true },
   });
   return { claim, allocation };
@@ -62,7 +67,7 @@ export async function claimDividend(
   },
 ) {
   const memberId = requireSelf(ctx);
-  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: input.claimId }, include: { declaration: true } });
+  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: input.claimId, ...orgScope(ctx) }, include: { declaration: true } });
   if (claim.memberId !== memberId) throw new ForbiddenError("self.view");
   if (claim.status !== "AWAITING_CLAIM") {
     throw new Error(`This dividend has already been claimed (status: ${claim.status}).`);
@@ -76,7 +81,7 @@ export async function claimDividend(
   const updated = await db.$transaction(async (tx) => {
     if (input.paymentMethod === "REINVEST") {
       const allocation = await tx.dividendAllocation.findUniqueOrThrow({
-        where: { declarationId_memberId: { declarationId: claim.declarationId, memberId } },
+        where: { declarationId_memberId: { declarationId: claim.declarationId, memberId }, ...orgScope(ctx) },
       });
       const addAmount = num(allocation.totalDividend);
       // Contribution is keyed uniquely by (memberId, month), so if this month already has a
@@ -86,21 +91,21 @@ export async function claimDividend(
       // row + audit log remain the authoritative record of exactly how much was reinvested and
       // why; Contribution.source is only a reliable "fresh" discriminator when this created the row.
       const month = monthStart(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1);
-      const existingContribution = await tx.contribution.findUnique({ where: { memberId_month: { memberId, month } } });
+      const existingContribution = await tx.contribution.findUnique({ where: { memberId_month: { memberId, month }, ...orgScope(ctx) } });
       await tx.contribution.upsert({
-        where: { memberId_month: { memberId, month } },
-        create: { memberId, month, amount: addAmount, source: "DIVIDEND_REINVESTMENT" },
+        where: { memberId_month: { memberId, month }, ...orgScope(ctx) },
+        create: { memberId, month, amount: addAmount, source: "DIVIDEND_REINVESTMENT", ...orgScope(ctx) },
         update: { amount: (existingContribution ? num(existingContribution.amount) : 0) + addAmount },
       });
 
       return tx.dividendClaim.update({
-        where: { id: input.claimId },
+        where: { id: input.claimId, ...orgScope(ctx) },
         data: { status: "REINVESTED", paymentMethod: "REINVEST", claimReference: reference, claimedAt: new Date() },
       });
     }
 
     return tx.dividendClaim.update({
-      where: { id: input.claimId },
+      where: { id: input.claimId, ...orgScope(ctx) },
       data: {
         // Not "CLAIMED" — this is the start of a staff verification queue (see
         // verifyBankDetails() in dividendPayments.ts, which advances it to CLAIMED once an

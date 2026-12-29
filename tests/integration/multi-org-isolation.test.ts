@@ -5,6 +5,8 @@ import { createMember, listMembers, type MemberInput } from "@/lib/services/memb
 import { createLoan, listLoans, type LoanInput } from "@/lib/services/loans";
 import { createSale, listSales, type SaleInput } from "@/lib/services/sales";
 import { logAudit, listAuditLog } from "@/lib/services/auditLog";
+import { createScenario } from "@/lib/services/dividendScenarios";
+import { declareOrRecomputeDraft, listDeclarations } from "@/lib/services/dividends";
 import { enterOrganizationContext } from "@/lib/auth/orgContext";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -12,7 +14,7 @@ import type { Ctx } from "@/lib/auth/context";
  * Phase 0 (prisma/schema.prisma's Organization model) gives every tenant-owned row an
  * organizationId. This suite proves two independent layers both actually isolate by org:
  *  - the explicit `organizationId: ctx.organizationId` scoping hand-added to members.ts,
- *    loans.ts, sales.ts and auditLog.ts;
+ *    loans.ts, sales.ts, auditLog.ts and the dividends family (dividends.ts/dividendScenarios.ts);
  *  - the Prisma Client Extension in lib/db.ts, which auto-scopes every OTHER tenant model via
  *    AsyncLocalStorage — proven here against Contribution, a model nothing in this suite's hand
  *    edits touch directly.
@@ -88,6 +90,10 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.loan.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.contribution.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.auditLog.deleteMany({ where: { entityType: "MultiorgTestMarker" } });
+    await db.dividendAllocation.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
+    await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
+    await db.surplusDeclaration.deleteMany({ where: { year: { in: [2097, 2098] } } });
+    await db.dividendAllocationScenario.deleteMany({ where: { key: { in: ["MULTIORG_TEST_A", "MULTIORG_TEST_B"] } } });
     await db.member.deleteMany({ where: { membershipNumber: { startsWith: "MULTIORG-" } } });
     await db.user.deleteMany({ where: { email: { contains: "multiorg-" } } });
     await db.organization.deleteMany({ where: { id: { in: [orgA.id, orgB.id] } } });
@@ -163,6 +169,45 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
 
     expect(seenByA.map((r) => r.entityId)).toEqual(["a"]);
     expect(seenByB.map((r) => r.entityId)).toEqual(["b"]);
+  });
+
+  it("scopes SurplusDeclaration create/list to the caller's organization (explicit scoping in dividends.ts)", async () => {
+    // Each org needs its own 100%-of-the-pool scenario first — DividendAllocationScenario.key is
+    // a global unique business key (PR A's documented simplification), so a freshly created test
+    // org starts with none of its own; the pre-existing SAVINGS/LOAN_REPAYMENT defaults belong to
+    // whichever org they were backfilled to, not to orgA/orgB.
+    await createScenario(ctxA, {
+      key: "MULTIORG_TEST_A",
+      label: "Multiorg Test A",
+      percentage: 1,
+      calculationBasis: "SAVINGS_TOTAL",
+      inactiveMemberTreatment: "EXCLUDE",
+      newJoinerTreatment: "PRORATE",
+    });
+    await createScenario(ctxB, {
+      key: "MULTIORG_TEST_B",
+      label: "Multiorg Test B",
+      percentage: 1,
+      calculationBasis: "SAVINGS_TOTAL",
+      inactiveMemberTreatment: "EXCLUDE",
+      newJoinerTreatment: "PRORATE",
+    });
+
+    const declarationA = await declareOrRecomputeDraft(ctxA, { year: 2097, declaredSurplus: 100_000 });
+    const declarationB = await declareOrRecomputeDraft(ctxB, { year: 2098, declaredSurplus: 200_000 });
+
+    expect(declarationA.organizationId).toBe(orgA.id);
+    expect(declarationB.organizationId).toBe(orgB.id);
+
+    const listedByA = await listDeclarations(ctxA);
+    const listedByB = await listDeclarations(ctxB);
+
+    const idsA = listedByA.map((d) => d.id);
+    const idsB = listedByB.map((d) => d.id);
+    expect(idsA).toContain(declarationA.id);
+    expect(idsA).not.toContain(declarationB.id);
+    expect(idsB).toContain(declarationB.id);
+    expect(idsB).not.toContain(declarationA.id);
   });
 
   it("auto-scopes an untouched model (Contribution) via the Prisma extension's AsyncLocalStorage context, with no explicit filter", async () => {

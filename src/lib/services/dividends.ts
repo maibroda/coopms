@@ -19,6 +19,19 @@ function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "dividend.manage")) throw new ForbiddenError("dividend.manage");
 }
 
+/**
+ * Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection
+ * (lib/db.ts) — applied here to the outer lookups and each transaction's main record only. The
+ * bulk createMany() calls inside declareOrRecomputeDraft's and approveDeclaration's transactions
+ * (scenario snapshots/allocations, dividend claims) aren't hand-edited row by row: they still run
+ * through the extended client, so the extension scopes every row automatically, and hand-editing
+ * loop-generated bulk-create arrays here would add a lot of surface on a calculation-heavy file
+ * for marginal benefit — same boundary schedule.ts's postSchedule() draws.
+ */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 interface MemberBasisInput {
   status: "ACTIVE" | "INACTIVE";
   dateJoined: Date;
@@ -106,7 +119,7 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
     throw new Error("Declared surplus must be greater than zero.");
   }
 
-  const existing = await db.surplusDeclaration.findUnique({ where: { year: input.year } });
+  const existing = await db.surplusDeclaration.findUnique({ where: { year: input.year, ...orgScope(ctx) } });
   if (existing && existing.status === "APPROVED") {
     throw new Error(`${input.year}'s dividend declaration is already approved and locked. Approved declarations cannot be recomputed.`);
   }
@@ -132,6 +145,7 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
 
   const [members, repaymentRows] = await Promise.all([
     db.member.findMany({
+      where: orgScope(ctx),
       select: {
         id: true,
         status: true,
@@ -143,7 +157,7 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
       },
     }),
     db.loanRepayment.findMany({
-      where: { month: { gte: yearStart, lte: yearEnd } },
+      where: { month: { gte: yearStart, lte: yearEnd }, ...orgScope(ctx) },
       select: { principal: true, interest: true, amount: true, loan: { select: { memberId: true } } },
     }),
   ]);
@@ -226,6 +240,7 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
       data: {
         year: input.year,
         declaredSurplus,
+        ...orgScope(ctx),
         reserveFundRate: settings.reserveFundRate,
         educationFundRate: settings.educationFundRate,
         dividendRate: settings.dividendRate,
@@ -313,7 +328,7 @@ export async function approveDeclaration(
   input: { claimDeadline?: Date; reminderStage1Days?: number | null; reminderStage2Days?: number | null; reminderStage3Days?: number | null },
 ) {
   requireManage(ctx);
-  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id }, include: { allocations: true } });
+  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id, ...orgScope(ctx) }, include: { allocations: true } });
   if (declaration.status === "APPROVED") throw new Error("This declaration is already approved.");
 
   const qualifying = declaration.allocations.filter((a) => num(a.totalDividend) > 0);
@@ -324,7 +339,7 @@ export async function approveDeclaration(
 
   const { updated, qualifyingMemberIds } = await db.$transaction(async (tx) => {
     const updated = await tx.surplusDeclaration.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: {
         status: "APPROVED",
         approvedById: ctx.userId,
@@ -337,7 +352,7 @@ export async function approveDeclaration(
     });
 
     const members = await tx.member.findMany({
-      where: { id: { in: qualifying.map((a) => a.memberId) } },
+      where: { id: { in: qualifying.map((a) => a.memberId) }, ...orgScope(ctx) },
       select: { id: true, bankName: true, bankAccountNumber: true, bankAccountName: true },
     });
     const memberById = new Map(members.map((m) => [m.id, m]));
@@ -419,9 +434,9 @@ export async function approveDeclaration(
 /** Only a DRAFT declaration can be abandoned outright — an APPROVED one is a locked record. */
 export async function deleteDraftDeclaration(ctx: Ctx, id: string) {
   requireManage(ctx);
-  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id } });
+  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (declaration.status === "APPROVED") throw new Error("Approved declarations cannot be deleted.");
-  await db.surplusDeclaration.delete({ where: { id } });
+  await db.surplusDeclaration.delete({ where: { id, ...orgScope(ctx) } });
   await logAudit(ctx, {
     action: "DIVIDEND_DECLARATION_DELETED",
     entityType: "SurplusDeclaration",
@@ -433,6 +448,7 @@ export async function deleteDraftDeclaration(ctx: Ctx, id: string) {
 export async function listDeclarations(ctx: Ctx) {
   requireView(ctx);
   return db.surplusDeclaration.findMany({
+    where: orgScope(ctx),
     orderBy: { year: "desc" },
     include: { _count: { select: { allocations: true } } },
   });
@@ -440,7 +456,7 @@ export async function listDeclarations(ctx: Ctx) {
 
 export async function getDeclaration(ctx: Ctx, id: string) {
   requireView(ctx);
-  return db.surplusDeclaration.findUniqueOrThrow({ where: { id }, include: { scenarioSnapshots: true } });
+  return db.surplusDeclaration.findUniqueOrThrow({ where: { id, ...orgScope(ctx) }, include: { scenarioSnapshots: true } });
 }
 
 /** A member's own approved dividend history — DRAFT declarations are internal working figures
@@ -449,7 +465,7 @@ export async function getMyDividendHistory(ctx: Ctx) {
   if (!can(ctx.role, "self.view")) throw new ForbiddenError("self.view");
   if (!ctx.memberId) return [];
   return db.dividendAllocation.findMany({
-    where: { memberId: ctx.memberId, declaration: { status: "APPROVED" }, totalDividend: { gt: 0 } },
+    where: { memberId: ctx.memberId, declaration: { status: "APPROVED" }, totalDividend: { gt: 0 }, ...orgScope(ctx) },
     include: { declaration: { select: { year: true, approvedAt: true } } },
     orderBy: { declaration: { year: "desc" } },
   });
@@ -457,7 +473,7 @@ export async function getMyDividendHistory(ctx: Ctx) {
 
 export async function listAllocations(ctx: Ctx, declarationId: string, opts: { page: number; pageSize: number }) {
   requireView(ctx);
-  const where = { declarationId, totalDividend: { gt: 0 } };
+  const where = { declarationId, totalDividend: { gt: 0 }, ...orgScope(ctx) };
   const [items, total] = await Promise.all([
     db.dividendAllocation.findMany({
       where,

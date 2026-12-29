@@ -9,6 +9,16 @@ function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "dividend.manage")) throw new ForbiddenError("dividend.manage");
 }
 
+/**
+ * Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection
+ * (lib/db.ts). Resolves to no filter at all for SYSTEM_CTX (no organizationId set) — correct for
+ * now, since runAllDueRemindersAndExpiry() is an unattended, cross-org-unaware sweep; making it
+ * org-aware is Phase 2+ work (multi-org membership), not this PR's.
+ */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export interface ReminderExpiryResult {
   remindersSent: number;
   expired: number;
@@ -25,14 +35,14 @@ const SYSTEM_CTX: Ctx = { userId: "system", role: "ADMIN", name: "Automated sche
  * staff-triggered processDueRemindersAndExpiry() below and the unattended
  * runAllDueRemindersAndExpiry() — callers are responsible for their own permission check. */
 async function sweepDeclaration(ctx: Ctx, declarationId: string): Promise<ReminderExpiryResult> {
-  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationId } });
+  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationId, ...orgScope(ctx) } });
   if (!declaration.claimDeadline) throw new Error("This declaration has no claim deadline set.");
 
   const now = new Date();
   const stages = [declaration.reminderStage1Days, declaration.reminderStage2Days, declaration.reminderStage3Days];
 
   const claims = await db.dividendClaim.findMany({
-    where: { declarationId, status: "AWAITING_CLAIM", claimDeadline: { not: null } },
+    where: { declarationId, status: "AWAITING_CLAIM", claimDeadline: { not: null }, ...orgScope(ctx) },
   });
 
   let remindersSent = 0;
@@ -47,7 +57,7 @@ async function sweepDeclaration(ctx: Ctx, declarationId: string): Promise<Remind
       // of this sweep auto-reinvested into the member's savings instead (EXPIRED_REINVESTED,
       // still used by historical rows) — that policy was deliberately changed going forward.
       await db.dividendClaim.update({
-        where: { id: claim.id },
+        where: { id: claim.id, ...orgScope(ctx) },
         data: { status: "EXPIRED_UNCLAIMED" },
       });
       await logAudit(ctx, {
@@ -71,7 +81,7 @@ async function sweepDeclaration(ctx: Ctx, declarationId: string): Promise<Remind
     const nextStageIndex = claim.remindersSent; // 0-based: next unsent stage
     const stageDays = stages[nextStageIndex];
     if (stageDays != null && daysLeft <= stageDays) {
-      await db.dividendClaim.update({ where: { id: claim.id }, data: { remindersSent: claim.remindersSent + 1 } });
+      await db.dividendClaim.update({ where: { id: claim.id, ...orgScope(ctx) }, data: { remindersSent: claim.remindersSent + 1 } });
       await notifyMember(claim.memberId, {
         category: "DIVIDEND_CLAIM_REMINDER",
         title: `Reminder: claim your ${declaration.year} dividend`,
@@ -104,20 +114,20 @@ export async function extendClaimDeadline(ctx: Ctx, declarationId: string, newDe
   requireManage(ctx);
   if (ctx.role !== "ADMIN") throw new Error("Only an Admin can extend a dividend claim deadline.");
   if (!reason.trim()) throw new Error("A reason is required to extend a claim deadline.");
-  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationId } });
+  const declaration = await db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationId, ...orgScope(ctx) } });
   if (declaration.status !== "APPROVED") throw new Error("Only an approved declaration has a claim deadline to extend.");
   if (!declaration.claimDeadline) throw new Error("This declaration has no claim deadline (it uses automatic bank payment).");
   if (!(newDeadline > new Date())) throw new Error("The new claim deadline must be in the future.");
 
   const before = declaration.claimDeadline;
   await db.$transaction(async (tx) => {
-    await tx.surplusDeclaration.update({ where: { id: declarationId }, data: { claimDeadline: newDeadline } });
+    await tx.surplusDeclaration.update({ where: { id: declarationId, ...orgScope(ctx) }, data: { claimDeadline: newDeadline } });
     await tx.dividendClaim.updateMany({
-      where: { declarationId, status: "AWAITING_CLAIM" },
+      where: { declarationId, status: "AWAITING_CLAIM", ...orgScope(ctx) },
       data: { claimDeadline: newDeadline },
     });
     await tx.dividendClaim.updateMany({
-      where: { declarationId, status: "EXPIRED_UNCLAIMED" },
+      where: { declarationId, status: "EXPIRED_UNCLAIMED", ...orgScope(ctx) },
       data: { claimDeadline: newDeadline, status: "AWAITING_CLAIM" },
     });
   });
@@ -130,7 +140,7 @@ export async function extendClaimDeadline(ctx: Ctx, declarationId: string, newDe
     after: { claimDeadline: newDeadline, reason: reason.trim() },
   });
 
-  const reopened = await db.dividendClaim.findMany({ where: { declarationId, status: "AWAITING_CLAIM" }, select: { memberId: true } });
+  const reopened = await db.dividendClaim.findMany({ where: { declarationId, status: "AWAITING_CLAIM", ...orgScope(ctx) }, select: { memberId: true } });
   for (const { memberId } of reopened) {
     await notifyMember(memberId, {
       category: "DIVIDEND_CLAIM_REMINDER",
@@ -140,7 +150,7 @@ export async function extendClaimDeadline(ctx: Ctx, declarationId: string, newDe
     });
   }
 
-  return db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationId } });
+  return db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationId, ...orgScope(ctx) } });
 }
 
 export interface SweepAllResult extends ReminderExpiryResult {
