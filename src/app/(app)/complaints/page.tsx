@@ -1,12 +1,15 @@
 import { requirePage } from "@/lib/auth/session";
 import { listComplaints } from "@/lib/services/complaints";
+import { getCachedSettings } from "@/lib/services/settings";
 import { ComplaintList } from "@/components/forms/complaint-form";
 import { can } from "@/lib/auth/permissions";
 import { Button } from "@/components/ui/button";
+import { PrintButton } from "@/components/print-button";
+import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function ComplaintsPage() {
   const ctx = await requirePage("complaint.view");
-  const complaints = await listComplaints(ctx);
+  const [complaints, settings] = await Promise.all([listComplaints(ctx), getCachedSettings()]);
 
   const open = complaints.filter((c) => c.status === "OPEN");
   const escalated = complaints.filter((c) => c.status === "ESCALATED");
@@ -26,36 +29,43 @@ export default async function ComplaintsPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 no-print">
         <div>
           <h1 className="text-xl font-semibold">Complaints</h1>
           <p className="text-sm text-muted-foreground">
             Treasurer handles a complaint first; once escalated, only an Admin can act on it.
           </p>
         </div>
-        <a href="/api/exports/complaints">
-          <Button variant="outline" size="sm">
-            Export XLSX
-          </Button>
-        </a>
+        <div className="flex items-center gap-2">
+          <a href="/api/exports/complaints">
+            <Button variant="outline" size="sm">
+              Export XLSX
+            </Button>
+          </a>
+          <PrintButton label="Print / Save as PDF" />
+        </div>
       </div>
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-muted-foreground">Open ({open.length})</h2>
-        <ComplaintList role={role} complaints={toView(open)} />
-      </section>
+      <div className="print-area space-y-6">
+        <ReportPrintHeader orgName={settings.orgName} logoUrl={settings.logoUrl} title="Complaints" periodLabel="All complaints" generatedBy={ctx.name} />
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-muted-foreground">Escalated ({escalated.length})</h2>
-        <ComplaintList role={role} complaints={toView(escalated)} />
-      </section>
-
-      {resolved.length > 0 && (
         <section className="space-y-3">
-          <h2 className="text-sm font-semibold text-muted-foreground">Resolved ({resolved.length})</h2>
-          <ComplaintList role={role} complaints={toView(resolved)} />
+          <h2 className="text-sm font-semibold text-muted-foreground">Open ({open.length})</h2>
+          <ComplaintList role={role} complaints={toView(open)} />
         </section>
-      )}
+
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-muted-foreground">Escalated ({escalated.length})</h2>
+          <ComplaintList role={role} complaints={toView(escalated)} />
+        </section>
+
+        {resolved.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold text-muted-foreground">Resolved ({resolved.length})</h2>
+            <ComplaintList role={role} complaints={toView(resolved)} />
+          </section>
+        )}
+      </div>
     </div>
   );
 }

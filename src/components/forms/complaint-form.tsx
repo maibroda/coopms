@@ -110,7 +110,7 @@ function ComplaintActions({ complaint, canAddNote, canEscalate, canResolve }: { 
   if (!canAddNote && !canEscalate && !canResolve) return null;
 
   return (
-    <div className="mt-3 space-y-2 border-t pt-3">
+    <div className="no-print mt-3 space-y-2 border-t pt-3">
       <Textarea
         value={note}
         onChange={(e) => setNote(e.target.value)}
