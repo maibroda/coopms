@@ -21,6 +21,7 @@ import type { Ctx } from "@/lib/auth/context";
 import type { DividendClaimStatus } from "@prisma/client";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
 import { getDeclaration } from "./dividends";
+import { getCashFlowStatement } from "./financials";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -462,6 +463,50 @@ export async function exportSalesReportXlsx(ctx: Ctx, window: ReportWindow): Pro
     paid: report.totals.amountPaid,
     outstanding: report.totals.outstandingReceivable,
   });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportCashFlowXlsx(ctx: Ctx, year: number): Promise<Buffer> {
+  const cf = await getCashFlowStatement(ctx, year);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`Cash Flow ${year}`);
+  ws.columns = [
+    { header: "Line", key: "label", width: 44 },
+    { header: "Amount", key: "amount", width: 20 },
+  ];
+
+  ws.addRow({ label: "Operating activities" }).font = { bold: true };
+  ws.addRow({ label: "Surplus / (deficit) for the year", amount: cf.operating.surplusOrDeficit });
+  ws.addRow({ label: "Add back: depreciation", amount: cf.operating.depreciationAddBack });
+  ws.addRow({ label: "(Increase) / decrease in loans to members", amount: -cf.operating.increaseInLoansToMembers });
+  ws.addRow({ label: "(Increase) / decrease in trade debtors", amount: -cf.operating.increaseInTradeDebtors });
+  ws.addRow({ label: "(Increase) / decrease in land debtors", amount: -cf.operating.increaseInLandDebtors });
+  ws.addRow({ label: "Increase / (decrease) in members' ordinary savings", amount: cf.operating.increaseInMembersOrdinarySavings });
+  ws.addRow({ label: "NET CASH FROM OPERATING ACTIVITIES", amount: cf.operating.netCashFromOperating }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Investing activities" }).font = { bold: true };
+  ws.addRow({ label: "Acquisition of fixed assets", amount: cf.investing.fixedAssetAcquisitions });
+  ws.addRow({ label: "Proceeds from disposal of fixed assets", amount: cf.investing.fixedAssetDisposalProceeds });
+  ws.addRow({ label: "NET CASH FROM INVESTING ACTIVITIES", amount: cf.investing.netCashFromInvesting }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "Financing activities" }).font = { bold: true };
+  ws.addRow({ label: "Dividends paid", amount: cf.financing.dividendsPaid });
+  ws.addRow({ label: "Increase / (decrease) in members' special savings", amount: cf.financing.increaseInMembersSpecialSavings });
+  ws.addRow({ label: "Increase / (decrease) in land deposit", amount: cf.financing.increaseInLandDeposit });
+  ws.addRow({ label: "NET CASH FROM FINANCING ACTIVITIES", amount: cf.financing.netCashFromFinancing }).font = { bold: true };
+  ws.addRow({});
+
+  ws.addRow({ label: "NET INCREASE / (DECREASE) IN CASH", amount: cf.netIncreaseInCash }).font = { bold: true };
+  ws.addRow({ label: "Cash at start of year", amount: cf.cashAtStart ?? "Not recorded" });
+  ws.addRow({ label: "Cash at end of year", amount: cf.cashAtEnd });
+  ws.addRow({
+    label: "Balancing check (Cash at end − Cash at start − Net increase in cash)",
+    amount: cf.check ?? "Not recorded (no opening balance)",
+  });
+
   styleHeader(ws);
   return toBuffer(wb);
 }
