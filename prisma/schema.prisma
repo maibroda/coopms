@@ -125,24 +125,64 @@ enum DeclarationStatus {
   APPROVED
 }
 
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+// A cooperative society using this platform as a tenant. Phase 0 of the multi-organization
+// rearchitecture (see docs/plans — multi-org-phase0-schema) — introduced with exactly one row
+// (HALOGEN's existing data, backfilled) so nothing changes for the current cooperative while the
+// foundation for additional tenants is laid. `User` is the only model with a real FK relation
+// back here; every other tenant-owned model below carries a plain indexed `organizationId`
+// column instead, scoped by application code and by the Prisma Client Extension safety net in
+// lib/db.ts — adding 30+ reverse-relation array fields here for every one of them would be pure
+// boilerplate with no behavioral benefit. A handful of business-key uniques (Member.membershipNumber,
+// SurplusDeclaration.year, FinancialYearClose.year, DeductionScheduleRun.month, Account.code,
+// DividendClaim.claimReference, DividendAllocationScenario.key) are deliberately left scoped
+// globally rather than per-organizationId for now — rescoping them breaks every service/test call
+// site that still looks them up by the bare business key (findUnique({where:{year}}) etc.), which
+// is PR B/C-sized work, not PR A's. Must be revisited before a second real Organization is onboarded.
+// `organizationId` stays nullable everywhere (though fully backfilled — see the Phase 0 migrations)
+// for the same reason: making it required would force every `create()` call site across every
+// service and test file to start passing it, which is exactly the service-layer scoping work this
+// plan explicitly schedules for PR B onward, not PR A. Flip to NOT NULL only alongside that work.
+model Organization {
+  id        String             @id @default(cuid())
+  name      String
+  slug      String             @unique
+  status    OrganizationStatus @default(ACTIVE)
+  createdAt DateTime           @default(now())
+
+  users User[]
+}
+
 model User {
-  id           String     @id @default(cuid())
-  email        String     @unique
-  passwordHash String
-  name         String
-  role         Role
-  status       UserStatus @default(ACTIVE)
-  memberId     String?    @unique
-  member       Member?    @relation(fields: [memberId], references: [id])
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  id             String        @id @default(cuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  // Platform-level, independent of any organization — can create new Organization rows and see
+  // across tenants. Not a per-org role: see the multi-org-phase0-schema plan.
+  isSuperuser    Boolean       @default(false)
+  email          String        @unique
+  passwordHash   String
+  name           String
+  role           Role
+  status         UserStatus    @default(ACTIVE)
+  memberId       String?       @unique
+  member         Member?       @relation(fields: [memberId], references: [id])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   notifications NotificationEvent[]
+
+  @@index([organizationId])
 }
 
 model Member {
   id                         String       @id @default(cuid())
-  membershipNumber           String       @unique
+  organizationId             String?
+  membershipNumber           String
   // firstName/middleName/lastName are the fields of record, entered and edited directly.
   // fullName is maintained by the application (never a raw form input) as their concatenation,
   // kept purely so search/sort/display call sites don't need to know about the three-part split.
@@ -190,22 +230,26 @@ model Member {
   dividendClaims            DividendClaim[]
   complaints                Complaint[]
 
+  @@unique([membershipNumber])
+  @@index([organizationId])
   @@index([status])
   @@index([region])
 }
 
 model Contribution {
-  id        String             @id @default(cuid())
-  memberId  String
-  member    Member             @relation(fields: [memberId], references: [id])
-  month     DateTime           @db.Date
-  amount    Decimal            @db.Decimal(14, 2)
+  id             String             @id @default(cuid())
+  organizationId String?
+  memberId       String
+  member         Member             @relation(fields: [memberId], references: [id])
+  month          DateTime           @db.Date
+  amount         Decimal            @db.Decimal(14, 2)
   // Defaults to PAYROLL on backfill, matching how essentially every pre-existing row was
   // actually created (via schedule.ts's monthly posting) — see the ContributionSource comment.
-  source    ContributionSource @default(PAYROLL)
-  createdAt DateTime           @default(now())
+  source         ContributionSource @default(PAYROLL)
+  createdAt      DateTime           @default(now())
 
   @@unique([memberId, month])
+  @@index([organizationId])
   @@index([month])
 }
 
@@ -213,20 +257,23 @@ model Contribution {
 // but for share capital, a distinct concept from ordinary savings (see Member.openingShareCapitalBalance).
 // Entered manually since there's no payroll-posting workflow for this the way Contribution has.
 model ShareCapitalContribution {
-  id           String   @id @default(cuid())
-  memberId     String
-  member       Member   @relation(fields: [memberId], references: [id])
-  month        DateTime @db.Date
-  amount       Decimal  @db.Decimal(14, 2)
-  recordedById String
-  createdAt    DateTime @default(now())
+  id             String   @id @default(cuid())
+  organizationId String?
+  memberId       String
+  member         Member   @relation(fields: [memberId], references: [id])
+  month          DateTime @db.Date
+  amount         Decimal  @db.Decimal(14, 2)
+  recordedById   String
+  createdAt      DateTime @default(now())
 
   @@unique([memberId, month])
+  @@index([organizationId])
   @@index([month])
 }
 
 model Loan {
   id                     String        @id @default(cuid())
+  organizationId         String?
   memberId               String
   member                 Member        @relation(fields: [memberId], references: [id])
   loanAmount             Decimal       @db.Decimal(14, 2)
@@ -273,38 +320,42 @@ model Loan {
   repayments    LoanRepayment[]
   paymentClaims PaymentClaim[]
 
+  @@index([organizationId])
   @@index([memberId])
   @@index([status])
 }
 
 model LoanRepayment {
-  id            String          @id @default(cuid())
-  loanId        String
-  loan          Loan            @relation(fields: [loanId], references: [id])
-  month         DateTime        @db.Date
-  amount        Decimal         @db.Decimal(14, 2)
-  principal     Decimal         @db.Decimal(14, 2)
-  interest      Decimal         @db.Decimal(14, 2)
+  id             String          @id @default(cuid())
+  organizationId String?
+  loanId         String
+  loan           Loan            @relation(fields: [loanId], references: [id])
+  month          DateTime        @db.Date
+  amount         Decimal         @db.Decimal(14, 2)
+  principal      Decimal         @db.Decimal(14, 2)
+  interest       Decimal         @db.Decimal(14, 2)
   // 10% deferment penalty charged on an installment that was previously pushed out by a
   // suspension — already included in `amount`, broken out here so reports can show loan-granted,
   // interest and penalty charges separately instead of lumped together.
-  penaltyAmount Decimal         @default(0) @db.Decimal(14, 2)
-  balanceAfter  Decimal         @db.Decimal(14, 2)
+  penaltyAmount  Decimal         @default(0) @db.Decimal(14, 2)
+  balanceAfter   Decimal         @db.Decimal(14, 2)
   // PAYROLL rows come from posting the monthly deduction schedule (one per loan per month,
   // enforced by application logic rather than a DB constraint — see source-scoped lookups in
   // schedule.ts). MANUAL rows are lump-sum / early repayments recorded directly against the
   // loan (e.g. from a confirmed PaymentClaim) and can occur any number of times in a month.
-  source        RepaymentSource @default(PAYROLL)
-  reference     String?
-  recordedById  String?
-  createdAt     DateTime        @default(now())
+  source         RepaymentSource @default(PAYROLL)
+  reference      String?
+  recordedById   String?
+  createdAt      DateTime        @default(now())
 
+  @@index([organizationId])
   @@index([loanId, month])
   @@index([month])
 }
 
 model ProductSale {
   id                 String          @id @default(cuid())
+  organizationId     String?
   memberId           String
   member             Member          @relation(fields: [memberId], references: [id])
   itemName           String
@@ -330,6 +381,7 @@ model ProductSale {
 
   repayments ProductRepayment[]
 
+  @@index([organizationId])
   @@index([memberId])
   @@index([status])
 }
@@ -339,22 +391,24 @@ model ProductSale {
 // multiple payments in the same month are expected (partial payments), hence no uniqueness
 // constraint on (saleId, month).
 model ProductRepayment {
-  id           String      @id @default(cuid())
-  saleId       String
-  sale         ProductSale @relation(fields: [saleId], references: [id])
-  month        DateTime    @db.Date
-  amount       Decimal     @db.Decimal(14, 2)
+  id             String      @id @default(cuid())
+  organizationId String?
+  saleId         String
+  sale           ProductSale @relation(fields: [saleId], references: [id])
+  month          DateTime    @db.Date
+  amount         Decimal     @db.Decimal(14, 2)
   // Principal/interest split of `amount`, allocated in the same proportion as the sale's overall
   // interest-to-total ratio (sales don't have a per-installment schedule the way loans do, since
   // they're always paid by free-form direct payment) — lets interest income be reported
   // separately from principal collected instead of lumped into one figure.
-  principal    Decimal     @default(0) @db.Decimal(14, 2)
-  interest     Decimal     @default(0) @db.Decimal(14, 2)
-  balanceAfter Decimal     @db.Decimal(14, 2)
-  reference    String?
-  recordedById String?
-  createdAt    DateTime    @default(now())
+  principal      Decimal     @default(0) @db.Decimal(14, 2)
+  interest       Decimal     @default(0) @db.Decimal(14, 2)
+  balanceAfter   Decimal     @db.Decimal(14, 2)
+  reference      String?
+  recordedById   String?
+  createdAt      DateTime    @default(now())
 
+  @@index([organizationId])
   @@index([saleId, month])
   @@index([month])
 }
@@ -363,30 +417,38 @@ model ProductRepayment {
 // Prevents re-posting the same month twice and records who posted it.
 model DeductionScheduleRun {
   id                 String   @id @default(cuid())
-  month              DateTime @unique @db.Date
+  organizationId     String?
+  month              DateTime @db.Date
   postedById         String
   postedAt           DateTime @default(now())
   memberCount        Int
   totalSavings       Decimal  @db.Decimal(14, 2)
   totalLoanRepayment Decimal  @db.Decimal(14, 2)
   totalDeduction     Decimal  @db.Decimal(14, 2)
+
+  @@unique([month])
+  @@index([organizationId])
 }
 
 // Audit trail for bulk opening-balance uploads (savings/loan balances brought forward from
 // manual records via Excel).
 model BalanceImport {
-  id           String             @id @default(cuid())
-  fileName     String
-  importedById String
+  id             String             @id @default(cuid())
+  organizationId String?
+  fileName       String
+  importedById   String
   // The period these balances are as-of (e.g. "balances as at 31 Dec 2025") — distinct from
   // createdAt, which is just when the upload happened, possibly much later.
-  asOfDate     DateTime           @db.Date
-  createdAt    DateTime           @default(now())
-  rows         BalanceImportRow[]
+  asOfDate       DateTime           @db.Date
+  createdAt      DateTime           @default(now())
+  rows           BalanceImportRow[]
+
+  @@index([organizationId])
 }
 
 model BalanceImportRow {
   id               String          @id @default(cuid())
+  organizationId   String?
   importId         String
   import           BalanceImport   @relation(fields: [importId], references: [id])
   rowNumber        Int
@@ -397,33 +459,39 @@ model BalanceImportRow {
   status           ImportRowStatus
   message          String?
 
+  @@index([organizationId])
   @@index([importId])
 }
 
 // API keys for external ERP / payroll systems to pull data via the read-only integration API.
 model ApiKey {
-  id          String    @id @default(cuid())
-  label       String
-  keyHash     String    @unique
-  keyPreview  String
-  createdById String
-  createdAt   DateTime  @default(now())
-  lastUsedAt  DateTime?
-  revokedAt   DateTime?
+  id             String    @id @default(cuid())
+  organizationId String?
+  label          String
+  keyHash        String    @unique
+  keyPreview     String
+  createdById    String
+  createdAt      DateTime  @default(now())
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+
+  @@index([organizationId])
 }
 
 // Append-only trail for money-moving and balance-changing actions. Not user-editable.
 model AuditLog {
-  id         String   @id @default(cuid())
-  actorId    String
-  actorName  String
-  action     String
-  entityType String
-  entityId   String
-  before     Json?
-  after      Json?
-  createdAt  DateTime @default(now())
+  id             String   @id @default(cuid())
+  organizationId String?
+  actorId        String
+  actorName      String
+  action         String
+  entityType     String
+  entityId       String
+  before         Json?
+  after          Json?
+  createdAt      DateTime @default(now())
 
+  @@index([organizationId])
   @@index([entityType, entityId])
   @@index([createdAt])
 }
@@ -434,6 +502,7 @@ model AuditLog {
 // confirming a SAVINGS claim creates/increases that month's Contribution.
 model PaymentClaim {
   id              String             @id @default(cuid())
+  organizationId  String?
   memberId        String
   member          Member             @relation(fields: [memberId], references: [id])
   target          PaymentTarget
@@ -449,45 +518,48 @@ model PaymentClaim {
   reviewedAt      DateTime?
   rejectionReason String?
 
+  @@index([organizationId])
   @@index([memberId])
   @@index([status])
 }
 
-// Single-row table of cooperative-wide policy settings. There is exactly one row, fetched via
-// getOrCreateSettings() in lib/services/settings.ts rather than a fixed known id.
+// Cooperative-wide policy settings — one row per Organization (see migration
+// multi-org-phase0-schema), fetched via getSettings()/getCachedSettings() in
+// lib/services/settings.ts by organizationId rather than a fixed known id.
 model CooperativeSettings {
-  id                                String   @id @default(cuid())
-  orgName                           String   @default("Staff Cooperative")
+  id                                String                     @id @default(cuid())
+  organizationId                    String?                    @unique
+  orgName                           String                     @default("Staff Cooperative")
   logoUrl                           String?
-  currencySymbol                    String   @default("₦")
-  loanEligibilityMultiplier         Decimal  @default(1.5) @db.Decimal(5, 2)
+  currencySymbol                    String                     @default("₦")
+  loanEligibilityMultiplier         Decimal                    @default(1.5) @db.Decimal(5, 2)
   // Product Sales run as a seasonal campaign (e.g. the festive period), not year-round. While
   // closed, neither a member's purchase request nor a staff-created sale can go through — an
   // Admin opens the window manually when a sales period starts and closes it when it ends.
-  productSalesOpen                  Boolean  @default(true)
+  productSalesOpen                  Boolean                    @default(true)
   // Surplus appropriation policy — how a declared year-end surplus is split. The five rates
   // below must sum to 1 (validated in the service layer, not the DB) before they can be saved.
   // Defaults match the cooperative's long-standing policy at the time this feature was built.
-  reserveFundRate                   Decimal  @default(0.25) @db.Decimal(5, 4)
-  educationFundRate                 Decimal  @default(0.025) @db.Decimal(5, 4)
-  dividendRate                      Decimal  @default(0.50) @db.Decimal(5, 4)
-  honorariumRate                    Decimal  @default(0.05) @db.Decimal(5, 4)
-  meetingExpensesRate               Decimal  @default(0.175) @db.Decimal(5, 4)
+  reserveFundRate                   Decimal                    @default(0.25) @db.Decimal(5, 4)
+  educationFundRate                 Decimal                    @default(0.025) @db.Decimal(5, 4)
+  dividendRate                      Decimal                    @default(0.50) @db.Decimal(5, 4)
+  honorariumRate                    Decimal                    @default(0.05) @db.Decimal(5, 4)
+  meetingExpensesRate               Decimal                    @default(0.175) @db.Decimal(5, 4)
   // How the dividend pool itself splits between the two eligibility bases — must sum to 1.
-  dividendSavingsRatio              Decimal  @default(0.60) @db.Decimal(5, 4)
-  dividendRepaymentRatio            Decimal  @default(0.40) @db.Decimal(5, 4)
+  dividendSavingsRatio              Decimal                    @default(0.60) @db.Decimal(5, 4)
+  dividendRepaymentRatio            Decimal                    @default(0.40) @db.Decimal(5, 4)
   // One-time Reserve/Education fund balances carried forward from before this cooperative
   // adopted coopms — set once, for whichever year the financial-statements feature goes live,
   // and never touched again. Every later year's closing fund balance is this plus the sum of
   // that fund's amount across every APPROVED SurplusDeclaration since.
-  legacyReserveFundOpeningBalance   Decimal  @default(0) @db.Decimal(14, 2)
-  legacyEducationFundOpeningBalance Decimal  @default(0) @db.Decimal(14, 2)
+  legacyReserveFundOpeningBalance   Decimal                    @default(0) @db.Decimal(14, 2)
+  legacyEducationFundOpeningBalance Decimal                    @default(0) @db.Decimal(14, 2)
   // Org-wide default dividend distribution method — snapshotted onto each SurplusDeclaration at
   // the moment it's drafted (see declareOrRecomputeDraft() in dividends.ts), so changing this
   // later never alters an already-drafted/approved declaration's own workflow.
   dividendDistributionMethod        DividendDistributionMethod @default(CLAIM_BASED)
   updatedById                       String?
-  updatedAt                         DateTime @updatedAt
+  updatedAt                         DateTime                   @updatedAt
 }
 
 // CLAIM_BASED: members claim their own declared dividend (the original, fully-built workflow).
@@ -502,6 +574,7 @@ enum DividendDistributionMethod {
 // pick from, instead of the rate/duration always being hand-typed.
 model LoanProduct {
   id             String        @id @default(cuid())
+  organizationId String?
   name           String
   interestRate   Decimal       @db.Decimal(6, 3)
   durationMonths Int
@@ -510,19 +583,22 @@ model LoanProduct {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
+  @@index([organizationId])
   @@index([isActive])
 }
 
 // Single-use password reset tokens. tokenHash is a SHA-256 of the raw token — the raw value is
 // only ever in the emailed/logged link, never stored.
 model PasswordResetToken {
-  id        String    @id @default(cuid())
-  userId    String
-  tokenHash String    @unique
-  expiresAt DateTime
-  usedAt    DateTime?
-  createdAt DateTime  @default(now())
+  id             String    @id @default(cuid())
+  organizationId String?
+  userId         String
+  tokenHash      String    @unique
+  expiresAt      DateTime
+  usedAt         DateTime?
+  createdAt      DateTime  @default(now())
 
+  @@index([organizationId])
   @@index([userId])
 }
 
@@ -535,7 +611,8 @@ model PasswordResetToken {
 // recomputes it from scratch (old allocations replaced); once APPROVED it is locked.
 model SurplusDeclaration {
   id              String  @id @default(cuid())
-  year            Int     @unique
+  organizationId  String?
+  year            Int
   declaredSurplus Decimal @db.Decimal(14, 2)
 
   reserveFundRate        Decimal  @db.Decimal(5, 4)
@@ -594,6 +671,8 @@ model SurplusDeclaration {
   scenarioSnapshots DividendScenarioSnapshot[]
   claims            DividendClaim[]
 
+  @@unique([year])
+  @@index([organizationId])
   @@index([status])
 }
 
@@ -601,6 +680,7 @@ model SurplusDeclaration {
 // replaced wholesale whenever a DRAFT declaration is recomputed.
 model DividendAllocation {
   id                 String             @id @default(cuid())
+  organizationId     String?
   declarationId      String
   declaration        SurplusDeclaration @relation(fields: [declarationId], references: [id], onDelete: Cascade)
   memberId           String
@@ -617,6 +697,7 @@ model DividendAllocation {
   scenarioAllocations DividendScenarioAllocation[]
 
   @@unique([declarationId, memberId])
+  @@index([organizationId])
   @@index([declarationId])
   @@index([memberId])
 }
@@ -652,7 +733,8 @@ enum NewJoinerTreatment {
 
 model DividendAllocationScenario {
   id                      String                   @id @default(cuid())
-  key                     String                   @unique
+  organizationId          String?
+  key                     String
   label                   String
   isActive                Boolean                  @default(true)
   percentage              Decimal                  @db.Decimal(5, 4)
@@ -664,6 +746,8 @@ model DividendAllocationScenario {
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
 
+  @@unique([key])
+  @@index([organizationId])
   @@index([isActive])
 }
 
@@ -672,6 +756,7 @@ model DividendAllocationScenario {
 // so a later edit to DividendAllocationScenario never silently rewrites a past declaration.
 model DividendScenarioSnapshot {
   id                 String                   @id @default(cuid())
+  organizationId     String?
   declarationId      String
   declaration        SurplusDeclaration       @relation(fields: [declarationId], references: [id], onDelete: Cascade)
   scenarioKey        String
@@ -684,6 +769,7 @@ model DividendScenarioSnapshot {
   createdAt          DateTime                 @default(now())
 
   @@unique([declarationId, scenarioKey])
+  @@index([organizationId])
   @@index([declarationId])
 }
 
@@ -691,6 +777,7 @@ model DividendScenarioSnapshot {
 // declarations (see DividendAllocation's nullable legacy columns above).
 model DividendScenarioAllocation {
   id                 String             @id @default(cuid())
+  organizationId     String?
   allocationId       String
   allocation         DividendAllocation @relation(fields: [allocationId], references: [id], onDelete: Cascade)
   scenarioKey        String
@@ -699,6 +786,7 @@ model DividendScenarioAllocation {
   allocatedAmount    Decimal            @db.Decimal(14, 2)
 
   @@unique([allocationId, scenarioKey])
+  @@index([organizationId])
   @@index([allocationId])
 }
 
@@ -734,6 +822,7 @@ enum DividendPaymentMethod {
 // core requirement — a member claiming X does not mean the cooperative has paid X yet.
 model DividendClaim {
   id                     String                 @id @default(cuid())
+  organizationId         String?
   declarationId          String
   declaration            SurplusDeclaration     @relation(fields: [declarationId], references: [id], onDelete: Cascade)
   memberId               String
@@ -754,7 +843,7 @@ model DividendClaim {
   bankVerifiedAt         DateTime?
   bankVerifiedById       String?
   bankVerifiedByName     String?
-  claimReference         String?                @unique
+  claimReference         String?
   claimedAt              DateTime?
   paymentReference       String?
   paymentDate            DateTime?
@@ -786,6 +875,7 @@ model DividendClaim {
   updatedAt              DateTime               @updatedAt
 
   @@unique([declarationId, memberId])
+  @@unique([claimReference])
   @@index([declarationId])
   @@index([memberId])
   @@index([status])
@@ -812,16 +902,18 @@ enum NotificationCategory {
 // In-app only (no email/SMS provider is configured) — a bell/inbox in the UI the user already
 // logs into, following the existing "refresh on navigation" model rather than inventing live-push.
 model NotificationEvent {
-  id        String               @id @default(cuid())
-  userId    String
-  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  category  NotificationCategory
-  title     String
-  body      String
-  linkHref  String?
-  readAt    DateTime?
-  createdAt DateTime             @default(now())
+  id             String               @id @default(cuid())
+  organizationId String?
+  userId         String
+  user           User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category       NotificationCategory
+  title          String
+  body           String
+  linkHref       String?
+  readAt         DateTime?
+  createdAt      DateTime             @default(now())
 
+  @@index([organizationId])
   @@index([userId, readAt])
   @@index([createdAt])
 }
@@ -834,42 +926,48 @@ enum FinancialYearCloseStatus {
 // One named bank account the cooperative itself holds (not a member's account) — a small
 // reference table, like LoanProduct, since the number of accounts can change over time.
 model BankAccount {
-  id       String  @id @default(cuid())
-  name     String
-  isActive Boolean @default(true)
+  id             String  @id @default(cuid())
+  organizationId String?
+  name           String
+  isActive       Boolean @default(true)
 
   balances BankAccountBalance[]
 
+  @@index([organizationId])
   @@index([isActive])
 }
 
 // A bank account's balance as at one fiscal year's close — manually entered by the Treasurer,
 // since coopms doesn't track the cooperative's own cash transactions, only members' flows.
 model BankAccountBalance {
-  id            String      @id @default(cuid())
-  bankAccountId String
-  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
-  year          Int
-  balance       Decimal     @db.Decimal(14, 2)
-  recordedById  String
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  id             String      @id @default(cuid())
+  organizationId String?
+  bankAccountId  String
+  bankAccount    BankAccount @relation(fields: [bankAccountId], references: [id])
+  year           Int
+  balance        Decimal     @db.Decimal(14, 2)
+  recordedById   String
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
 
   @@unique([bankAccountId, year])
+  @@index([organizationId])
   @@index([year])
 }
 
 // A named operating expense for one fiscal year (union dues, EOY gifts, bank charges, etc.) —
 // a real growing list, entered manually since coopms has no expense-tracking workflow yet.
 model Expense {
-  id           String   @id @default(cuid())
-  year         Int
-  label        String
-  amount       Decimal  @db.Decimal(14, 2)
-  recordedById String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String   @id @default(cuid())
+  organizationId String?
+  year           Int
+  label          String
+  amount         Decimal  @db.Decimal(14, 2)
+  recordedById   String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
+  @@index([organizationId])
   @@index([year])
 }
 
@@ -880,8 +978,9 @@ model Expense {
 // (loan/sales interest, members' savings, outstanding balances, the dividend appropriation split)
 // is read live from existing tables.
 model FinancialYearClose {
-  id   String @id @default(cuid())
-  year Int    @unique
+  id             String  @id @default(cuid())
+  organizationId String?
+  year           Int
 
   // Trading Account — HALOGEN's own wholesale buy/sell operation, not member credit sales.
   salesOfCommodities     Decimal @default(0) @db.Decimal(14, 2)
@@ -915,6 +1014,8 @@ model FinancialYearClose {
   createdAt  DateTime                 @default(now())
   updatedAt  DateTime                 @updatedAt
 
+  @@unique([year])
+  @@index([organizationId])
   @@index([status])
 }
 
@@ -936,29 +1037,31 @@ enum FixedAssetStatus {
 // proceeds went); the Statement of Financial Position and Profit or Loss keep reading this
 // register live and never read the ledger, so nothing here risks double-counting.
 model FixedAsset {
-  id                      String             @id @default(cuid())
-  label                   String
-  category                String?
-  acquisitionDate         DateTime
-  cost                    Decimal            @db.Decimal(14, 2)
-  salvageValue            Decimal            @default(0) @db.Decimal(14, 2)
-  depreciationMethod      DepreciationMethod
-  usefulLifeYears         Int?
-  depreciationRatePercent Decimal?           @db.Decimal(5, 2)
-  status                  FixedAssetStatus   @default(ACTIVE)
-  fundingSourceAccountId  String?
-  fundingSourceAccount    Account?           @relation("FixedAssetFundingSource", fields: [fundingSourceAccountId], references: [id])
-  fundingSourceNote       String?
+  id                        String             @id @default(cuid())
+  organizationId            String?
+  label                     String
+  category                  String?
+  acquisitionDate           DateTime
+  cost                      Decimal            @db.Decimal(14, 2)
+  salvageValue              Decimal            @default(0) @db.Decimal(14, 2)
+  depreciationMethod        DepreciationMethod
+  usefulLifeYears           Int?
+  depreciationRatePercent   Decimal?           @db.Decimal(5, 2)
+  status                    FixedAssetStatus   @default(ACTIVE)
+  fundingSourceAccountId    String?
+  fundingSourceAccount      Account?           @relation("FixedAssetFundingSource", fields: [fundingSourceAccountId], references: [id])
+  fundingSourceNote         String?
   acquisitionJournalEntryId String?
-  acquisitionJournalEntry JournalEntry?      @relation("FixedAssetAcquisition", fields: [acquisitionJournalEntryId], references: [id])
-  disposalDate            DateTime?
-  disposalProceeds        Decimal?           @db.Decimal(14, 2)
-  disposalJournalEntryId  String?
-  disposalJournalEntry    JournalEntry?      @relation("FixedAssetDisposal", fields: [disposalJournalEntryId], references: [id])
-  createdById             String
-  createdAt               DateTime           @default(now())
-  updatedAt               DateTime           @updatedAt
+  acquisitionJournalEntry   JournalEntry?      @relation("FixedAssetAcquisition", fields: [acquisitionJournalEntryId], references: [id])
+  disposalDate              DateTime?
+  disposalProceeds          Decimal?           @db.Decimal(14, 2)
+  disposalJournalEntryId    String?
+  disposalJournalEntry      JournalEntry?      @relation("FixedAssetDisposal", fields: [disposalJournalEntryId], references: [id])
+  createdById               String
+  createdAt                 DateTime           @default(now())
+  updatedAt                 DateTime           @updatedAt
 
+  @@index([organizationId])
   @@index([acquisitionDate])
   @@index([status])
 }
@@ -972,34 +1075,38 @@ enum ComplaintStatus {
 // Module 6. No parallel status history table beyond the notes trail below — status itself plus
 // escalatedAt/resolvedAt is enough to know where a complaint stands; ComplaintNote carries why.
 model Complaint {
-  id            String          @id @default(cuid())
-  memberId      String
-  member        Member          @relation(fields: [memberId], references: [id])
-  subject       String
-  description   String
-  status        ComplaintStatus @default(OPEN)
-  escalatedAt   DateTime?
-  escalatedById String?
-  resolvedAt    DateTime?
-  resolvedById  String?
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-  notes         ComplaintNote[]
+  id             String          @id @default(cuid())
+  organizationId String?
+  memberId       String
+  member         Member          @relation(fields: [memberId], references: [id])
+  subject        String
+  description    String
+  status         ComplaintStatus @default(OPEN)
+  escalatedAt    DateTime?
+  escalatedById  String?
+  resolvedAt     DateTime?
+  resolvedById   String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  notes          ComplaintNote[]
 
+  @@index([organizationId])
   @@index([status])
   @@index([memberId])
 }
 
 // Append-only handling trail — never edited or deleted, same convention as AuditLog.
 model ComplaintNote {
-  id          String    @id @default(cuid())
-  complaintId String
-  complaint   Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
-  authorId    String
-  authorName  String
-  body        String
-  createdAt   DateTime  @default(now())
+  id             String    @id @default(cuid())
+  organizationId String?
+  complaintId    String
+  complaint      Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  authorId       String
+  authorName     String
+  body           String
+  createdAt      DateTime  @default(now())
 
+  @@index([organizationId])
   @@index([complaintId])
 }
 
@@ -1018,17 +1125,20 @@ enum AccountType {
 // disposal, which posts here automatically as a parallel, additive audit record. Either way, the
 // four live-computed statements never read from here, so nothing posted here can double-count.
 model Account {
-  id                String             @id @default(cuid())
-  code              String             @unique
-  name              String
-  type              AccountType
-  isActive          Boolean            @default(true)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  lines             JournalEntryLine[]
-  fundingForAssets  FixedAsset[]       @relation("FixedAssetFundingSource")
+  id                          String             @id @default(cuid())
+  organizationId              String?
+  code                        String
+  name                        String
+  type                        AccountType
+  isActive                    Boolean            @default(true)
+  createdAt                   DateTime           @default(now())
+  updatedAt                   DateTime           @updatedAt
+  lines                       JournalEntryLine[]
+  fundingForAssets            FixedAsset[]       @relation("FixedAssetFundingSource")
   fundingForAssetAcquisitions AssetAcquisition[] @relation("AssetAcquisitionFundingSource")
 
+  @@unique([code])
+  @@index([organizationId])
   @@index([type])
 }
 
@@ -1037,6 +1147,7 @@ model Account {
 // below and never touches lines, so the audit trail is always complete either way.
 model JournalEntry {
   id                     String             @id @default(cuid())
+  organizationId         String?
   entryDate              DateTime           @db.Date
   reference              String?
   memo                   String
@@ -1051,11 +1162,13 @@ model JournalEntry {
   fixedAssetDisposals    FixedAsset[]       @relation("FixedAssetDisposal")
   assetAcquisitionPostings AssetAcquisition[] @relation("AssetAcquisitionPosting")
 
+  @@index([organizationId])
   @@index([entryDate])
 }
 
 model JournalEntryLine {
   id             String       @id @default(cuid())
+  organizationId String?
   journalEntryId String
   journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
   accountId      String
@@ -1063,6 +1176,7 @@ model JournalEntryLine {
   debit          Decimal      @default(0) @db.Decimal(14, 2)
   credit         Decimal      @default(0) @db.Decimal(14, 2)
 
+  @@index([organizationId])
   @@index([journalEntryId])
   @@index([accountId])
 }
@@ -1216,25 +1330,27 @@ enum NotificationDeliveryStatus {
 // reference strings, like AuditLog.actorId elsewhere), so a send can always be logged even if
 // the member/user record is later removed.
 model NotificationDelivery {
-  id         String                     @id @default(cuid())
-  channel    NotificationChannel
-  target     String
-  category   NotificationCategory
-  status     NotificationDeliveryStatus
-  providerId String?
-  error      String?
-  memberId   String?
-  userId     String?
-  createdAt  DateTime                   @default(now())
+  id             String                     @id @default(cuid())
+  organizationId String?
+  channel        NotificationChannel
+  target         String
+  category       NotificationCategory
+  status         NotificationDeliveryStatus
+  providerId     String?
+  error          String?
+  memberId       String?
+  userId         String?
+  createdAt      DateTime                   @default(now())
   // The message actually sent, kept so a FAILED row can be retried later without re-deriving it
   // from whatever triggered the original send. Nullable because rows written before this column
   // existed have no content to retry — those just can't offer a Retry action.
-  title      String?
-  body       String?
+  title          String?
+  body           String?
   // Set when this row is a resend of an earlier FAILED delivery, pointing at that original row.
   // Lets the log show a retry as what it is rather than an unrelated new attempt.
-  retryOfId  String?
+  retryOfId      String?
 
+  @@index([organizationId])
   @@index([createdAt])
   @@index([memberId])
   @@index([userId])
