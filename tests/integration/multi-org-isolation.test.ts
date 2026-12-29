@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { createUser } from "@/lib/services/auth";
 import { createMember, listMembers, type MemberInput } from "@/lib/services/members";
 import { createLoan, listLoans, type LoanInput } from "@/lib/services/loans";
+import { createSale, listSales, type SaleInput } from "@/lib/services/sales";
 import { logAudit, listAuditLog } from "@/lib/services/auditLog";
 import { enterOrganizationContext } from "@/lib/auth/orgContext";
 import type { Ctx } from "@/lib/auth/context";
@@ -11,10 +12,10 @@ import type { Ctx } from "@/lib/auth/context";
  * Phase 0 (prisma/schema.prisma's Organization model) gives every tenant-owned row an
  * organizationId. This suite proves two independent layers both actually isolate by org:
  *  - the explicit `organizationId: ctx.organizationId` scoping hand-added to members.ts,
- *    loans.ts and auditLog.ts;
+ *    loans.ts, sales.ts and auditLog.ts;
  *  - the Prisma Client Extension in lib/db.ts, which auto-scopes every OTHER tenant model via
- *    AsyncLocalStorage — proven here against Contribution, a model nothing in this PR touched
- *    by hand.
+ *    AsyncLocalStorage — proven here against Contribution, a model nothing in this suite's hand
+ *    edits touch directly.
  */
 function memberInput(membershipNumber: string, fullName: string): MemberInput {
   const [firstName, ...rest] = fullName.split(" ");
@@ -45,6 +46,18 @@ function loanInput(memberId: string): LoanInput {
   };
 }
 
+function saleInput(memberId: string): SaleInput {
+  return {
+    memberId,
+    itemName: "Test Appliance",
+    category: "APPLIANCE",
+    cost: 5_000,
+    interestRate: 5,
+    durationMonths: 6,
+    startMonth: "2070-01-01",
+  };
+}
+
 describe("Multi-org Phase 0: cross-tenant isolation", () => {
   let orgA: { id: string };
   let orgB: { id: string };
@@ -65,9 +78,13 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
 
     ctxA = { userId: adminA.id, role: "ADMIN", name: adminA.name, email: adminA.email, organizationId: orgA.id, isSuperuser: false };
     ctxB = { userId: adminB.id, role: "ADMIN", name: adminB.name, email: adminB.email, organizationId: orgB.id, isSuperuser: false };
+
+    // Product Sales runs as a seasonal window — make sure it's open for the sale-scoping test below.
+    await db.cooperativeSettings.updateMany({ data: { productSalesOpen: true } });
   });
 
   afterAll(async () => {
+    await db.productSale.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.loan.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.contribution.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.auditLog.deleteMany({ where: { entityType: "MultiorgTestMarker" } });
@@ -114,6 +131,27 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     expect(idsA).not.toContain(loanB.id);
     expect(idsB).toContain(loanB.id);
     expect(idsB).not.toContain(loanA.id);
+  });
+
+  it("scopes ProductSale create/list to the caller's organization (explicit scoping in sales.ts)", async () => {
+    const memberA = await createMember(ctxA, memberInput("MULTIORG-A-004", "Org A Sale Member"));
+    const memberB = await createMember(ctxB, memberInput("MULTIORG-B-004", "Org B Sale Member"));
+
+    const saleA = await createSale(ctxA, saleInput(memberA.id));
+    const saleB = await createSale(ctxB, saleInput(memberB.id));
+
+    expect(saleA.organizationId).toBe(orgA.id);
+    expect(saleB.organizationId).toBe(orgB.id);
+
+    const listedByA = await listSales(ctxA, {});
+    const listedByB = await listSales(ctxB, {});
+
+    const idsA = listedByA.map((s) => s.id);
+    const idsB = listedByB.map((s) => s.id);
+    expect(idsA).toContain(saleA.id);
+    expect(idsA).not.toContain(saleB.id);
+    expect(idsB).toContain(saleB.id);
+    expect(idsB).not.toContain(saleA.id);
   });
 
   it("scopes AuditLog create/list to the caller's organization (explicit scoping in auditLog.ts)", async () => {

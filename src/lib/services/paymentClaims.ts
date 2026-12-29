@@ -10,6 +10,11 @@ function requirePerm(ctx: Ctx, perm: "self.request" | "payments.manage") {
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export interface PaymentClaimInput {
   target: "LOAN" | "SAVINGS";
   loanId?: string | null;
@@ -34,7 +39,7 @@ export async function submitPaymentClaim(ctx: Ctx, input: PaymentClaimInput) {
   if (!input.reference?.trim()) throw new Error("Enter the bank transfer/teller reference so the Treasurer can verify it.");
   if (input.target === "LOAN") {
     if (!input.loanId) throw new Error("Select which loan this payment is for.");
-    const loan = await db.loan.findUniqueOrThrow({ where: { id: input.loanId } });
+    const loan = await db.loan.findUniqueOrThrow({ where: { id: input.loanId, ...orgScope(ctx) } });
     if (loan.memberId !== ctx.memberId) throw new Error("That loan doesn't belong to your account.");
     if (loan.status !== "ACTIVE") throw new Error("That loan isn't active.");
   }
@@ -48,6 +53,7 @@ export async function submitPaymentClaim(ctx: Ctx, input: PaymentClaimInput) {
       paidOn: new Date(input.paidOn),
       reference: input.reference.trim(),
       note: input.note || null,
+      ...orgScope(ctx),
     },
   });
   await logAudit(ctx, { action: "PAYMENT_CLAIM_SUBMITTED", entityType: "PaymentClaim", entityId: claim.id, after: claim });
@@ -57,7 +63,7 @@ export async function submitPaymentClaim(ctx: Ctx, input: PaymentClaimInput) {
 export async function listPendingPaymentClaims(ctx: Ctx) {
   requirePerm(ctx, "payments.manage");
   return db.paymentClaim.findMany({
-    where: { status: "PENDING" },
+    where: { status: "PENDING", ...orgScope(ctx) },
     include: { member: true, loan: true },
     orderBy: { submittedAt: "asc" },
   });
@@ -66,7 +72,7 @@ export async function listPendingPaymentClaims(ctx: Ctx) {
 export async function listMyPaymentClaims(ctx: Ctx) {
   requirePerm(ctx, "self.request");
   if (!ctx.memberId) return [];
-  return db.paymentClaim.findMany({ where: { memberId: ctx.memberId }, include: { loan: true }, orderBy: { submittedAt: "desc" } });
+  return db.paymentClaim.findMany({ where: { memberId: ctx.memberId, ...orgScope(ctx) }, include: { loan: true }, orderBy: { submittedAt: "desc" } });
 }
 
 /** Every claim ever submitted, any status — closes the gap where a claim leaving the Approvals
@@ -75,6 +81,7 @@ export async function listMyPaymentClaims(ctx: Ctx) {
 export async function listPaymentClaims(ctx: Ctx, opts: { take?: number } = {}) {
   requirePerm(ctx, "payments.manage");
   const claims = await db.paymentClaim.findMany({
+    where: orgScope(ctx),
     include: { member: true, loan: true },
     orderBy: { submittedAt: "desc" },
     take: opts.take ?? 200,
@@ -90,7 +97,7 @@ export async function listPaymentClaims(ctx: Ctx, opts: { take?: number } = {}) 
 /** Verifying and crediting a claim: LOAN applies it as a manual repayment; SAVINGS tops up that month's contribution. */
 export async function confirmPaymentClaim(ctx: Ctx, claimId: string) {
   requirePerm(ctx, "payments.manage");
-  const claim = await db.paymentClaim.findUniqueOrThrow({ where: { id: claimId } });
+  const claim = await db.paymentClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) } });
   if (claim.status !== "PENDING") throw new Error("This claim has already been reviewed.");
 
   if (claim.target === "LOAN") {
@@ -102,16 +109,16 @@ export async function confirmPaymentClaim(ctx: Ctx, claimId: string) {
     });
   } else {
     const month = monthStart(claim.paidOn.getUTCFullYear(), claim.paidOn.getUTCMonth() + 1);
-    const existing = await db.contribution.findUnique({ where: { memberId_month: { memberId: claim.memberId, month } } });
+    const existing = await db.contribution.findUnique({ where: { memberId_month: { memberId: claim.memberId, month }, ...orgScope(ctx) } });
     if (existing) {
-      await db.contribution.update({ where: { id: existing.id }, data: { amount: round2(num(existing.amount) + num(claim.amount)) } });
+      await db.contribution.update({ where: { id: existing.id, ...orgScope(ctx) }, data: { amount: round2(num(existing.amount) + num(claim.amount)) } });
     } else {
-      await db.contribution.create({ data: { memberId: claim.memberId, month, amount: num(claim.amount) } });
+      await db.contribution.create({ data: { memberId: claim.memberId, month, amount: num(claim.amount), ...orgScope(ctx) } });
     }
   }
 
   const updated = await db.paymentClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: { status: "CONFIRMED", reviewedById: ctx.userId, reviewedAt: new Date() },
   });
   await logAudit(ctx, { action: "PAYMENT_CLAIM_CONFIRMED", entityType: "PaymentClaim", entityId: claimId, before: claim, after: updated });
@@ -120,10 +127,10 @@ export async function confirmPaymentClaim(ctx: Ctx, claimId: string) {
 
 export async function rejectPaymentClaim(ctx: Ctx, claimId: string, reason: string) {
   requirePerm(ctx, "payments.manage");
-  const claim = await db.paymentClaim.findUniqueOrThrow({ where: { id: claimId } });
+  const claim = await db.paymentClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) } });
   if (claim.status !== "PENDING") throw new Error("This claim has already been reviewed.");
   const updated = await db.paymentClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: { status: "REJECTED", reviewedById: ctx.userId, reviewedAt: new Date(), rejectionReason: reason },
   });
   await logAudit(ctx, { action: "PAYMENT_CLAIM_REJECTED", entityType: "PaymentClaim", entityId: claimId, before: claim, after: updated });
