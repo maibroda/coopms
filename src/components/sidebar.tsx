@@ -20,6 +20,7 @@ import {
   FileText,
   MessageCircle,
   BookOpen,
+  Mail,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -40,6 +41,7 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   FileText,
   MessageCircle,
   BookOpen,
+  Mail,
 };
 
 function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => void }) {

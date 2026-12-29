@@ -33,6 +33,7 @@ import {
 import { getFixedAssetsAsOf } from "./fixedAssets";
 import { listAuditLog } from "./auditLog";
 import { listComplaints } from "./complaints";
+import { listNotificationDeliveries } from "./notifications";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -907,6 +908,34 @@ export async function exportComplaintsXlsx(ctx: Ctx): Promise<Buffer> {
       escalatedAt: c.escalatedAt ? c.escalatedAt.toLocaleString("en-NG") : "",
       resolvedAt: c.resolvedAt ? c.resolvedAt.toLocaleString("en-NG") : "",
       notes: c.notes.map((n) => `[${n.createdAt.toLocaleString("en-NG")}] ${n.authorName}: ${n.body}`).join(" | "),
+    });
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportNotificationLogXlsx(ctx: Ctx): Promise<Buffer> {
+  const deliveries = await listNotificationDeliveries(ctx, { take: 10000 });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Notification Log");
+  ws.columns = [
+    { header: "When", key: "when", width: 22 },
+    { header: "Channel", key: "channel", width: 10 },
+    { header: "Target", key: "target", width: 28 },
+    { header: "Recipient", key: "recipient", width: 24 },
+    { header: "Category", key: "category", width: 24 },
+    { header: "Status", key: "status", width: 12 },
+    { header: "Error", key: "error", width: 40 },
+  ];
+  for (const d of deliveries) {
+    ws.addRow({
+      when: d.createdAt.toLocaleString("en-NG"),
+      channel: d.channel,
+      target: d.target,
+      recipient: d.recipientName ?? "",
+      category: d.category.replace(/_/g, " "),
+      status: d.status,
+      error: d.error ?? "",
     });
   }
   styleHeader(ws);

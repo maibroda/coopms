@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest
 import { db } from "@/lib/db";
 import { createUser } from "@/lib/services/auth";
 import { createMember } from "@/lib/services/members";
-import { notify, notifyMember } from "@/lib/services/notifications";
+import { notify, notifyMember, listNotificationDeliveries } from "@/lib/services/notifications";
 import { normalizeNigerianPhone } from "@/lib/sms";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -169,5 +169,21 @@ describe("Notification delivery (email/SMS scaffolding)", () => {
     const delivery = await db.notificationDelivery.findFirst({ where: { userId: adminCtx.userId, category: "DIVIDEND_DECLARED" } });
     expect(delivery?.status).toBe("SENT");
     expect(delivery?.target).toBe(adminCtx.email);
+  });
+
+  it("listNotificationDeliveries resolves the recipient's name for both a member delivery and a staff-user delivery", async () => {
+    await notifyMember(memberNoLoginId, { category: "DIVIDEND_DECLARED", title: "Test", body: "Body text" });
+    await notify(adminCtx.userId, { category: "DIVIDEND_DECLARED", title: "Staff copy", body: "FYI" });
+
+    const deliveries = await listNotificationDeliveries(adminCtx, { take: 500 });
+    const memberDelivery = deliveries.find((d) => d.memberId === memberNoLoginId);
+    const userDelivery = deliveries.find((d) => d.userId === adminCtx.userId);
+    expect(memberDelivery?.recipientName).toBe("No Login");
+    expect(userDelivery?.recipientName).toBe(adminCtx.name);
+  });
+
+  it("listNotificationDeliveries refuses a role without audit.view", async () => {
+    const memberCtx: Ctx = { userId: userWithLoginId, role: "MEMBER", name: "Has Login", email: "notifdelivery-member-a@test.local" };
+    await expect(listNotificationDeliveries(memberCtx, { take: 10 })).rejects.toThrow();
   });
 });
