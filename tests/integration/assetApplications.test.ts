@@ -82,6 +82,11 @@ describe("Asset applications and allocations — eligibility, review, joint owne
       blockIfLoanDefaulted: true,
       minDepositPercent: 10,
       maxInstalmentMonths: 60,
+      defaultInterestRatePercent: 0,
+      adminChargePercent: 0,
+      latePenaltyRatePercent: 0,
+      gracePeriodDays: 0,
+      earlyRepaymentDiscountPercent: 0,
     });
 
     bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;

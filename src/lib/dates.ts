@@ -18,6 +18,19 @@ export function addMonths(date: Date, n: number): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + n, 1));
 }
 
+export function addDays(date: Date, n: number): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + n));
+}
+
+/** Add `n` calendar months while preserving day-of-month (clamped to the target month's last day
+ * if it's shorter) — unlike addMonths above, which snaps to the 1st for payroll-month alignment. */
+export function addCalendarMonths(date: Date, n: number): Date {
+  const day = date.getUTCDate();
+  const firstOfTarget = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + n, 1));
+  const lastDayOfTarget = new Date(Date.UTC(firstOfTarget.getUTCFullYear(), firstOfTarget.getUTCMonth() + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(firstOfTarget.getUTCFullYear(), firstOfTarget.getUTCMonth(), Math.min(day, lastDayOfTarget)));
+}
+
 export function monthsBetween(from: Date, to: Date): number {
   return (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + (to.getUTCMonth() - from.getUTCMonth());
 }

@@ -297,6 +297,11 @@ export interface AssetPurchaseSettingsValue {
   blockIfLoanDefaulted: boolean;
   minDepositPercent: number;
   maxInstalmentMonths: number;
+  defaultInterestRatePercent: number;
+  adminChargePercent: number;
+  latePenaltyRatePercent: number;
+  gracePeriodDays: number;
+  earlyRepaymentDiscountPercent: number;
 }
 
 /** Same "one row, created with defaults on first read" singleton pattern as CooperativeSettings
@@ -312,6 +317,11 @@ export async function getAssetPurchaseSettings(): Promise<AssetPurchaseSettingsV
     blockIfLoanDefaulted: row.blockIfLoanDefaulted,
     minDepositPercent: num(row.minDepositPercent),
     maxInstalmentMonths: row.maxInstalmentMonths,
+    defaultInterestRatePercent: num(row.defaultInterestRatePercent),
+    adminChargePercent: num(row.adminChargePercent),
+    latePenaltyRatePercent: num(row.latePenaltyRatePercent),
+    gracePeriodDays: row.gracePeriodDays,
+    earlyRepaymentDiscountPercent: num(row.earlyRepaymentDiscountPercent),
   };
 }
 
@@ -326,13 +336,31 @@ export async function getCachedAssetPurchaseSettings(): Promise<AssetPurchaseSet
 
 export async function updateAssetPurchaseSettings(
   ctx: Ctx,
-  input: { minMembershipMonths: number; minSavingsBalance: number; blockIfLoanDefaulted: boolean; minDepositPercent: number; maxInstalmentMonths: number },
+  input: {
+    minMembershipMonths: number;
+    minSavingsBalance: number;
+    blockIfLoanDefaulted: boolean;
+    minDepositPercent: number;
+    maxInstalmentMonths: number;
+    defaultInterestRatePercent: number;
+    adminChargePercent: number;
+    latePenaltyRatePercent: number;
+    gracePeriodDays: number;
+    earlyRepaymentDiscountPercent: number;
+  },
 ) {
   requireSettingsManage(ctx);
   if (input.minMembershipMonths < 0) throw new Error("Minimum membership duration cannot be negative.");
   if (input.minSavingsBalance < 0) throw new Error("Minimum savings balance cannot be negative.");
   if (input.minDepositPercent < 0 || input.minDepositPercent > 100) throw new Error("Minimum deposit percentage must be between 0 and 100.");
   if (input.maxInstalmentMonths <= 0) throw new Error("Maximum instalment duration must be at least 1 month.");
+  if (input.defaultInterestRatePercent < 0) throw new Error("Default interest rate cannot be negative.");
+  if (input.adminChargePercent < 0 || input.adminChargePercent > 100) throw new Error("Admin charge percentage must be between 0 and 100.");
+  if (input.latePenaltyRatePercent < 0 || input.latePenaltyRatePercent > 100) throw new Error("Late penalty rate must be between 0 and 100.");
+  if (input.gracePeriodDays < 0) throw new Error("Grace period cannot be negative.");
+  if (input.earlyRepaymentDiscountPercent < 0 || input.earlyRepaymentDiscountPercent > 100) {
+    throw new Error("Early-repayment discount percentage must be between 0 and 100.");
+  }
 
   const before = await getAssetPurchaseSettings();
   const row = await db.assetPurchaseSettings.upsert({

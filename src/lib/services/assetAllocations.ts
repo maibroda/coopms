@@ -91,15 +91,17 @@ export async function allocateAsset(ctx: Ctx, input: AllocateInput) {
 
 /**
  * Operational "undo a mistaken allocation" path only — frees the unit back to AVAILABLE and
- * reopens the application for re-allocation. No money has moved yet in Phase 2 (instalment
- * collection is Phase 3), so this is deliberately NOT the full default/cancellation/refund
- * workflow against an allocation with payments already recorded against it — that's Phase 4's job.
+ * reopens the application for re-allocation. Refused once any payment has been recorded against
+ * the plan (money has moved): unwinding that is the full default/cancellation/refund workflow,
+ * which is Phase 4's job, not this one.
  */
 export async function cancelAllocation(ctx: Ctx, id: string, reason: string) {
   requirePerm(ctx, "assetAcquisition.manage");
   if (!reason.trim()) throw new Error("A cancellation reason is required.");
   const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id } });
   if (existing.status !== "ACTIVE") throw new Error("Only an active allocation can be cancelled.");
+  const paymentCount = await db.assetPayment.count({ where: { allocationId: id } });
+  if (paymentCount > 0) throw new Error("A payment has already been recorded against this plan — cancellation here is not supported once collection has started.");
 
   return db.$transaction(async (tx) => {
     const updated = await tx.assetAllocation.update({
@@ -129,6 +131,12 @@ export async function getAllocation(ctx: Ctx, id: string) {
   requirePerm(ctx, "assetAcquisition.view");
   return db.assetAllocation.findUniqueOrThrow({
     where: { id },
-    include: { unit: { include: { asset: true } }, owners: { include: { member: true } }, application: { include: { member: true } } },
+    include: {
+      unit: { include: { asset: true } },
+      owners: { include: { member: true } },
+      application: { include: { member: true } },
+      instalments: { orderBy: { periodIndex: "asc" } },
+      payments: { include: { destinationAccount: true }, orderBy: { paidOn: "desc" } },
+    },
   });
 }
