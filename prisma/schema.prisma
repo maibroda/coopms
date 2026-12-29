@@ -1027,6 +1027,7 @@ model Account {
   updatedAt         DateTime           @updatedAt
   lines             JournalEntryLine[]
   fundingForAssets  FixedAsset[]       @relation("FixedAssetFundingSource")
+  fundingForAssetAcquisitions AssetAcquisition[] @relation("AssetAcquisitionFundingSource")
 
   @@index([type])
 }
@@ -1048,6 +1049,7 @@ model JournalEntry {
   lines                  JournalEntryLine[]
   fixedAssetAcquisitions FixedAsset[]       @relation("FixedAssetAcquisition")
   fixedAssetDisposals    FixedAsset[]       @relation("FixedAssetDisposal")
+  assetAcquisitionPostings AssetAcquisition[] @relation("AssetAcquisitionPosting")
 
   @@index([entryDate])
 }
@@ -1063,6 +1065,138 @@ model JournalEntryLine {
 
   @@index([journalEntryId])
   @@index([accountId])
+}
+
+enum AssetCategory {
+  LANDED_PROPERTY
+  RESIDENTIAL_BUILDING
+  COMMERCIAL_PROPERTY
+  APARTMENT
+  VEHICLE
+  OTHER
+}
+
+enum AssetAcquisitionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+enum AssetUnitStatus {
+  AVAILABLE
+  ALLOCATED
+  SOLD
+  DISPOSED
+}
+
+enum AssetDocumentEntityType {
+  ASSET
+  APPLICATION
+  ALLOCATION
+  OWNERSHIP_RECORD
+}
+
+enum AssetDocumentType {
+  SURVEY_PLAN
+  CERTIFICATE_OF_OCCUPANCY
+  DEED_OF_ASSIGNMENT
+  TITLE_REGISTRATION
+  ALLOCATION_LETTER
+  PURCHASE_AGREEMENT
+  RECEIPT
+  OWNERSHIP_TRANSFER
+  IMAGE
+  OTHER
+}
+
+// Register of land, buildings, vehicles and other high-value assets the cooperative acquires for
+// eventual resale to members on instalment (Asset Acquisition & Member Ownership module) —
+// distinct from FixedAsset above, which is the cooperative's OWN-USE depreciation register; this
+// one gets inventory/"property held for sale" ledger treatment instead of depreciation. Approval
+// mirrors Loan's shape: DRAFT while being entered, PENDING_APPROVAL once submitted, APPROVED posts
+// a balanced ledger entry (debit "property held for sale", credit the funding source) and makes
+// the asset's units visible to members as available; REJECTED ends it.
+model AssetAcquisition {
+  id                  String                  @id @default(cuid())
+  title               String
+  category            AssetCategory
+  description         String?
+  location            String?
+  specification       String? // plot size / building specs — free text
+  acquisitionCost     Decimal                 @db.Decimal(14, 2)
+  acquisitionExpenses Decimal                 @default(0) @db.Decimal(14, 2)
+  sellingPrice        Decimal                 @db.Decimal(14, 2)
+  totalUnits          Int                     @default(1)
+  sellerName          String?
+  sellerDetails       String?
+  acquisitionDate     DateTime
+  status              AssetAcquisitionStatus  @default(DRAFT)
+
+  fundingSourceAccountId    String?
+  fundingSourceAccount      Account?      @relation("AssetAcquisitionFundingSource", fields: [fundingSourceAccountId], references: [id])
+  fundingSourceNote         String?
+  acquisitionJournalEntryId String?
+  acquisitionJournalEntry   JournalEntry? @relation("AssetAcquisitionPosting", fields: [acquisitionJournalEntryId], references: [id])
+
+  // Free-text references to legal documents — the actual files are AssetDocument rows below.
+  surveyPlanRef             String?
+  certificateOfOccupancyRef String?
+  deedOfAssignmentRef       String?
+  titleRegistrationRef      String?
+
+  // Maker-checker approval, same shape as Loan.requestedById/approvedById/rejectionReason above.
+  requestedById   String?
+  approvedById    String?
+  approvedByName  String?
+  approvedAt      DateTime?
+  rejectionReason String?
+
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  units AssetUnit[]
+
+  @@index([status])
+  @@index([category])
+}
+
+// One row per sellable unit within an AssetAcquisition — a single-asset-single-buyer acquisition
+// still gets exactly one auto-created unit row, so "one unit" and "many units/plots" are the same
+// code path.
+model AssetUnit {
+  id                   String           @id @default(cuid())
+  assetId              String
+  asset                AssetAcquisition @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  unitLabel            String
+  sellingPriceOverride Decimal?         @db.Decimal(14, 2)
+  status               AssetUnitStatus  @default(AVAILABLE)
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  @@unique([assetId, unitLabel])
+  @@index([assetId])
+  @@index([status])
+}
+
+// Polymorphic document storage (deed, survey plan, C of O, images...) for the Asset Acquisition
+// module — same entityType/entityId pointer convention AuditLog already uses, since no existing
+// single-FK-per-parent pattern fits "many documents per parent, several different parent kinds."
+// Same single-file-per-row shape as DividendClaim.proofOfPaymentData (fileName/mimeType/data),
+// repeated once per document instead of inlined as sibling columns on the parent.
+model AssetDocument {
+  id           String                  @id @default(cuid())
+  entityType   AssetDocumentEntityType
+  entityId     String
+  documentType AssetDocumentType
+  fileName     String
+  mimeType     String
+  data         Bytes
+  uploadedById String
+  createdAt    DateTime                @default(now())
+
+  @@index([entityType, entityId])
 }
 
 enum NotificationChannel {

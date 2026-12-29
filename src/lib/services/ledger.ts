@@ -59,6 +59,9 @@ export const DEFERRED_GRANT_INCOME_CODE = "2070";
 export const MEMBERS_CAPITAL_CODE = "3060";
 export const DISPOSAL_GAIN_LOSS_CODE = "4040";
 export const DEPRECIATION_EXPENSE_CODE = "5020";
+// Asset Acquisition & Member Ownership module — property bought for eventual resale to members
+// gets inventory treatment here, never FIXED_ASSET_ACCOUNT_CODE's depreciation treatment above.
+export const PROPERTY_HELD_FOR_SALE_CODE = "1080";
 
 // Accounts the fixed-asset register needs (funding sources, the contra-asset/expense pair for
 // depreciation, and the disposal gain/loss plug) — added after DEFAULT_ACCOUNTS already shipped,
@@ -77,6 +80,17 @@ const FIXED_ASSET_ACCOUNTS: { code: string; name: string; type: AccountType }[] 
 export async function ensureFixedAssetAccounts(tx: DbOrTx = db) {
   await ensureDefaultAccounts();
   for (const a of FIXED_ASSET_ACCOUNTS) {
+    await tx.account.upsert({ where: { code: a.code }, create: a, update: {} });
+  }
+}
+
+const ASSET_ACQUISITION_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
+  { code: PROPERTY_HELD_FOR_SALE_CODE, name: "Property held for sale to members", type: "ASSET" },
+];
+
+export async function ensureAssetAcquisitionAccounts(tx: DbOrTx = db) {
+  await ensureDefaultAccounts();
+  for (const a of ASSET_ACQUISITION_ACCOUNTS) {
     await tx.account.upsert({ where: { code: a.code }, create: a, update: {} });
   }
 }

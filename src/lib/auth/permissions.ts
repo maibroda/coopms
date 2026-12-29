@@ -27,6 +27,8 @@ export const PERMISSIONS = [
   "ledger.view",
   "ledger.manage",
   "fixedAsset.manage",
+  "assetAcquisition.view",
+  "assetAcquisition.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -56,6 +58,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ledger.view",
     "ledger.manage",
     "fixedAsset.manage",
+    "assetAcquisition.view",
+    "assetAcquisition.manage",
   ],
   MEMBER: ["self.view", "self.request"],
   // Records/minutes, member records, notifications — view-heavy, no money-moving authority.
@@ -69,6 +73,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "schedule.view",
     "reports.view",
     "complaint.view",
+    "assetAcquisition.view",
   ],
   // Oversight — broad view access, no approve/post/process authority.
   COMMITTEE: [
@@ -82,6 +87,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "dividend.view",
     "complaint.view",
     "ledger.view",
+    "assetAcquisition.view",
   ],
   // A scoped-down Treasurer: manages members/loans/contributions end to end (including approving
   // member requests and posting the deduction schedule), but nothing cooperative-wide like
@@ -113,6 +119,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "complaint.view",
     "ledger.view",
     "audit.view",
+    "assetAcquisition.view",
   ],
 };
 

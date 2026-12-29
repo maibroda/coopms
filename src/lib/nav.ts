@@ -16,13 +16,17 @@ export type NavIcon =
   | "MessageCircle"
   | "BookOpen"
   | "Mail"
-  | "Receipt";
+  | "Receipt"
+  | "Building2";
 
 export interface NavItem {
   href: string;
   label: string;
   perm: Permission;
   icon: NavIcon;
+  /** Nested submenu — the remaining Asset Acquisition & Member Ownership submodules land here
+   * as later phases ship, instead of being stubbed out empty now. */
+  children?: NavItem[];
 }
 
 export const NAV: NavItem[] = [
@@ -36,6 +40,16 @@ export const NAV: NavItem[] = [
   { href: "/reports", label: "Reports", perm: "reports.view", icon: "BarChart3" },
   { href: "/dividends", label: "Dividends", perm: "dividend.view", icon: "PiggyBank" },
   { href: "/reports/ledger", label: "General Ledger", perm: "ledger.view", icon: "BookOpen" },
+  {
+    href: "/asset-acquisitions",
+    label: "Asset Acquisition & Ownership",
+    perm: "assetAcquisition.view",
+    icon: "Building2",
+    children: [
+      { href: "/asset-acquisitions", label: "Asset Register", perm: "assetAcquisition.view", icon: "Building2" },
+      { href: "/asset-acquisitions/new", label: "Asset Acquisition", perm: "assetAcquisition.manage", icon: "Building2" },
+    ],
+  },
   { href: "/complaints", label: "Complaints", perm: "complaint.view", icon: "MessageCircle" },
   { href: "/audit-log", label: "Audit Log", perm: "audit.view", icon: "ScrollText" },
   { href: "/notification-log", label: "Notification Delivery Log", perm: "audit.view", icon: "Mail" },

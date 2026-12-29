@@ -2,9 +2,11 @@ import { requirePage } from "@/lib/auth/session";
 import { listPendingLoans } from "@/lib/services/loans";
 import { listPendingSales } from "@/lib/services/sales";
 import { listPendingPaymentClaims } from "@/lib/services/paymentClaims";
+import { listPendingAcquisitions } from "@/lib/services/assetAcquisitions";
 import { approveLoanAction, rejectLoanAction } from "@/app/actions/loans";
 import { approveSaleAction, rejectSaleAction } from "@/app/actions/sales";
 import { confirmPaymentClaimAction, rejectPaymentClaimAction } from "@/app/actions/paymentClaims";
+import { approveAssetAcquisitionAction, rejectAssetAcquisitionAction } from "@/app/actions/assetAcquisitions";
 import { naira } from "@/lib/money";
 import { periodName, fmtDate } from "@/lib/dates";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,10 +16,11 @@ import { ApproveRejectButtons } from "@/components/forms/approve-reject-buttons"
 
 export default async function ApprovalsPage() {
   const ctx = await requirePage("approvals.manage");
-  const [loans, sales, claims] = await Promise.all([
+  const [loans, sales, claims, acquisitions] = await Promise.all([
     listPendingLoans(ctx),
     listPendingSales(ctx),
     listPendingPaymentClaims(ctx),
+    listPendingAcquisitions(ctx),
   ]);
 
   return (
@@ -159,6 +162,48 @@ export default async function ApprovalsPage() {
             {claims.length === 0 && (
               <TR>
                 <TD colSpan={6} className="py-6 text-center text-muted-foreground">
+                  Nothing pending.
+                </TD>
+              </TR>
+            )}
+          </TBody>
+        </Table>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Pending asset acquisitions ({acquisitions.length})</CardTitle>
+        </CardHeader>
+        <Table>
+          <THead>
+            <TR>
+              <TH>Title</TH>
+              <TH>Category</TH>
+              <TH>Acquisition Cost</TH>
+              <TH>Actions</TH>
+            </TR>
+          </THead>
+          <TBody>
+            {acquisitions.map((a) => (
+              <TR key={a.id}>
+                <TD>
+                  <a href={`/asset-acquisitions/${a.id}`} className="text-primary underline">
+                    {a.title}
+                  </a>
+                </TD>
+                <TD>{a.category.replace(/_/g, " ")}</TD>
+                <TD>{naira(a.acquisitionCost)}</TD>
+                <TD>
+                  <ApproveRejectButtons
+                    onApprove={() => approveAssetAcquisitionAction(a.id)}
+                    onReject={(reason) => rejectAssetAcquisitionAction(a.id, reason)}
+                  />
+                </TD>
+              </TR>
+            ))}
+            {acquisitions.length === 0 && (
+              <TR>
+                <TD colSpan={4} className="py-6 text-center text-muted-foreground">
                   Nothing pending.
                 </TD>
               </TR>
