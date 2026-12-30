@@ -40,7 +40,7 @@ interface ScenarioRow {
   newJoinerTreatment: NewJoinerTreatment;
 }
 
-function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
+function ScenarioRowEditor({ scenario, onDraftChange }: { scenario: ScenarioRow; onDraftChange: (pct: number | null) => void }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -48,6 +48,17 @@ function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
   const [label, setLabel] = useState(scenario.label);
   const [percentage, setPercentage] = useState(String(Number(scenario.percentage) * 100));
   const [basis, setBasis] = useState<DividendCalculationBasis>(scenario.calculationBasis);
+
+  function setPercentageAndDraft(v: string) {
+    setPercentage(v);
+    const n = Number(v);
+    onDraftChange(v !== "" && Number.isFinite(n) ? n : 0);
+  }
+
+  function stopEditing() {
+    setEditing(false);
+    onDraftChange(null);
+  }
   const [minBalance, setMinBalance] = useState(scenario.minQualifyingBalance != null ? String(Number(scenario.minQualifyingBalance)) : "");
   const [inactiveTreatment, setInactiveTreatment] = useState<InactiveMemberTreatment>(scenario.inactiveMemberTreatment);
   const [newJoinerTreatment, setNewJoinerTreatment] = useState<NewJoinerTreatment>(scenario.newJoinerTreatment);
@@ -64,7 +75,7 @@ function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
         newJoinerTreatment,
       });
       if (!r.ok) return setError(r.error ?? "Something went wrong.");
-      setEditing(false);
+      stopEditing();
       router.refresh();
     });
   }
@@ -92,7 +103,7 @@ function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
         <TD colSpan={6}>
           <div className="grid grid-cols-2 gap-2 p-2 sm:grid-cols-6">
             <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label" />
-            <Input type="number" value={percentage} onChange={(e) => setPercentage(e.target.value)} placeholder="%" />
+            <Input type="number" value={percentage} onChange={(e) => setPercentageAndDraft(e.target.value)} placeholder="%" />
             <Select value={basis} onChange={(e) => setBasis(e.target.value as DividendCalculationBasis)}>
               {BASIS_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
@@ -115,7 +126,7 @@ function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
             <Button size="sm" disabled={pending} onClick={save}>
               Save
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+            <Button size="sm" variant="ghost" onClick={stopEditing}>
               Cancel
             </Button>
             {error && <p className="text-xs text-destructive">{error}</p>}
@@ -134,7 +145,14 @@ function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
       <TD>{scenario.isActive ? <span className="text-emerald-700">Active</span> : <span className="text-muted-foreground">Disabled</span>}</TD>
       <TD>
         <div className="flex gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setEditing(true);
+              onDraftChange(Number(percentage));
+            }}
+          >
             Edit
           </Button>
           <Button size="sm" variant="ghost" disabled={pending} onClick={toggleActive}>
@@ -149,7 +167,7 @@ function ScenarioRowEditor({ scenario }: { scenario: ScenarioRow }) {
   );
 }
 
-function AddScenarioForm() {
+function AddScenarioForm({ onDraftChange }: { onDraftChange: (pct: number | null) => void }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -157,6 +175,12 @@ function AddScenarioForm() {
   const [label, setLabel] = useState("");
   const [percentage, setPercentage] = useState("");
   const [basis, setBasis] = useState<DividendCalculationBasis>("SHARE_CAPITAL_TOTAL");
+
+  function setPercentageAndDraft(v: string) {
+    setPercentage(v);
+    const n = Number(v);
+    onDraftChange(v !== "" && Number.isFinite(n) ? n : null);
+  }
 
   function add() {
     setError(null);
@@ -174,6 +198,7 @@ function AddScenarioForm() {
       setKey("");
       setLabel("");
       setPercentage("");
+      onDraftChange(null);
       router.refresh();
     });
   }
@@ -192,7 +217,7 @@ function AddScenarioForm() {
         </div>
         <div>
           <Label htmlFor="newPct">Percentage</Label>
-          <Input id="newPct" type="number" value={percentage} onChange={(e) => setPercentage(e.target.value)} placeholder="20" />
+          <Input id="newPct" type="number" value={percentage} onChange={(e) => setPercentageAndDraft(e.target.value)} placeholder="20" />
         </div>
         <div>
           <Label htmlFor="newBasis">Calculation basis</Label>
@@ -214,7 +239,23 @@ function AddScenarioForm() {
 }
 
 export function DividendScenarioManager({ scenarios }: { scenarios: ScenarioRow[] }) {
-  const activeSum = scenarios.filter((s) => s.isActive).reduce((a, s) => a + Number(s.percentage) * 100, 0);
+  const [drafts, setDrafts] = useState<Record<string, number | null>>({});
+  const savedActiveSum = scenarios.filter((s) => s.isActive).reduce((a, s) => a + Number(s.percentage) * 100, 0);
+  const draftAdjustment = scenarios
+    .filter((s) => s.isActive && drafts[s.id] != null)
+    .reduce((a, s) => a + ((drafts[s.id] as number) - Number(s.percentage) * 100), 0);
+  const newDraft = drafts["__new__"];
+  const liveSum = savedActiveSum + draftAdjustment + (newDraft ?? 0);
+  const isLive = Object.values(drafts).some((v) => v != null);
+
+  function setDraft(key: string, pct: number | null) {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      if (pct == null) delete next[key];
+      else next[key] = pct;
+      return next;
+    });
+  }
 
   return (
     <Card>
@@ -222,8 +263,10 @@ export function DividendScenarioManager({ scenarios }: { scenarios: ScenarioRow[
         <CardTitle>Dividend allocation scenarios</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4 p-4">
-        <p className={`text-sm ${Math.abs(activeSum - 100) > 0.05 ? "text-destructive" : "text-emerald-700"}`}>
-          Active scenarios total: {activeSum.toFixed(2)}% {Math.abs(activeSum - 100) > 0.05 && "— must equal 100% before a dividend can be declared"}
+        <p className={`text-sm ${Math.abs(liveSum - 100) > 0.05 ? "text-destructive" : "text-emerald-700"}`}>
+          {isLive ? "Total allocation (as you edit)" : "Active scenarios total"}: {liveSum.toFixed(2)}%{" "}
+          {Math.abs(liveSum - 100) > 0.05 &&
+            `— Dividend allocation percentages must total 100%. Current allocation is ${liveSum.toFixed(2)}%. Please allocate the remaining ${(100 - liveSum).toFixed(2)}% before proceeding.`}
         </p>
         <Table>
           <THead>
@@ -238,7 +281,7 @@ export function DividendScenarioManager({ scenarios }: { scenarios: ScenarioRow[
           </THead>
           <TBody>
             {scenarios.map((s) => (
-              <ScenarioRowEditor key={s.id} scenario={s} />
+              <ScenarioRowEditor key={s.id} scenario={s} onDraftChange={(pct) => setDraft(s.id, pct)} />
             ))}
             {scenarios.length === 0 && (
               <TR>
@@ -249,7 +292,7 @@ export function DividendScenarioManager({ scenarios }: { scenarios: ScenarioRow[
             )}
           </TBody>
         </Table>
-        <AddScenarioForm />
+        <AddScenarioForm onDraftChange={(pct) => setDraft("__new__", pct)} />
       </CardContent>
     </Card>
   );

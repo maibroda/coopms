@@ -790,10 +790,16 @@ export async function exportDividendAllocationsXlsx(ctx: Ctx, declarationId: str
       { header: "Member", key: "name", width: 28 },
       ...scenarioKeys.map((s) => ({ header: `${s.label} Dividend`, key: s.key, width: 20 })),
       { header: "Total Dividend", key: "total", width: 18 },
+      { header: "Excluded — Reason", key: "reason", width: 40 },
     ];
     for (const a of allocations) {
       const byKey = new Map(a.scenarioAllocations.map((sa) => [sa.scenarioKey, num(sa.allocatedAmount)]));
-      const row: Record<string, string | number> = { no: a.member.membershipNumber, name: a.member.fullName, total: num(a.totalDividend) };
+      const row: Record<string, string | number> = {
+        no: a.member.membershipNumber,
+        name: a.member.fullName,
+        total: num(a.totalDividend),
+        reason: a.exclusionReason ?? "",
+      };
       for (const s of scenarioKeys) row[s.key] = byKey.get(s.key) ?? 0;
       ws.addRow(row);
     }
