@@ -692,6 +692,11 @@ model DividendAllocation {
   savingsDividend    Decimal?           @db.Decimal(14, 2)
   repaymentDividend  Decimal?           @db.Decimal(14, 2)
   totalDividend      Decimal            @db.Decimal(14, 2)
+  // Set only for a new-shape declaration's zero-dividend members — a human-readable summary of
+  // why every active scenario found them ineligible (inactive, new joiner, below minimum
+  // qualifying balance, or zero eligible balance), computed once at declare time from that
+  // declaration's own scenario snapshot so it never drifts if the member's status later changes.
+  exclusionReason    String?
   createdAt          DateTime           @default(now())
 
   scenarioAllocations DividendScenarioAllocation[]
