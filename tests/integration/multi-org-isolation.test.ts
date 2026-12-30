@@ -208,6 +208,16 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     expect(idsA).not.toContain(declarationB.id);
     expect(idsB).toContain(declarationB.id);
     expect(idsB).not.toContain(declarationA.id);
+
+    // Clean up immediately rather than waiting for this file's own afterAll: these two scenarios
+    // are active and 100%-weighted, so any OTHER test file's unscoped (no-org-context) read of
+    // activeScenariosSum/listScenarios — which, same as every other model in this plan, applies no
+    // filter at all when the caller has no organizationId — would see them too and wrongly sum
+    // above 100%. Deleting them here, not in afterAll, keeps that cross-file exposure window as
+    // short as possible instead of spanning this whole file's remaining tests.
+    await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
+    await db.surplusDeclaration.deleteMany({ where: { year: { in: [2097, 2098] } } });
+    await db.dividendAllocationScenario.deleteMany({ where: { key: { in: ["MULTIORG_TEST_A", "MULTIORG_TEST_B"] } } });
   });
 
   it("auto-scopes an untouched model (Contribution) via the Prisma extension's AsyncLocalStorage context, with no explicit filter", async () => {
