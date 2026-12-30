@@ -19,6 +19,10 @@ function requireAdmin(ctx: Ctx) {
   if (ctx.role !== "ADMIN") throw new Error("Only an Admin can change the chart of accounts.");
 }
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 const DEFAULT_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
   { code: "1010", name: "Bank balances", type: "ASSET" },
   { code: "1020", name: "Loan to members- normal", type: "ASSET" },
@@ -47,8 +51,11 @@ const DEFAULT_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
  * several test workers (or requests) calling this against an empty table at the same moment must
  * not race: without it, two callers can both see count === 0 and both attempt the same inserts,
  * and whichever loses hits a unique-constraint error on `code` instead of a clean no-op. */
-async function ensureDefaultAccounts() {
-  await db.account.createMany({ data: DEFAULT_ACCOUNTS, skipDuplicates: true });
+async function ensureDefaultAccounts(ctx?: Ctx) {
+  await db.account.createMany({
+    data: DEFAULT_ACCOUNTS.map((a) => ({ ...a, ...orgScope(ctx) })),
+    skipDuplicates: true,
+  });
 }
 
 // Account codes the fixed-asset register posts to (acquisition, disposal, annual depreciation) —
@@ -88,10 +95,10 @@ const FIXED_ASSET_ACCOUNTS: { code: string; name: string; type: AccountType }[] 
   { code: DEPRECIATION_EXPENSE_CODE, name: "Depreciation expense", type: "EXPENSE" },
 ];
 
-export async function ensureFixedAssetAccounts(tx: DbOrTx = db) {
-  await ensureDefaultAccounts();
+export async function ensureFixedAssetAccounts(tx: DbOrTx = db, ctx?: Ctx) {
+  await ensureDefaultAccounts(ctx);
   for (const a of FIXED_ASSET_ACCOUNTS) {
-    await tx.account.upsert({ where: { code: a.code }, create: a, update: {} });
+    await tx.account.upsert({ where: { code: a.code }, create: { ...a, ...orgScope(ctx) }, update: {} });
   }
 }
 
@@ -105,19 +112,19 @@ const ASSET_ACQUISITION_ACCOUNTS: { code: string; name: string; type: AccountTyp
   { code: ASSET_CANCELLATION_FEE_INCOME_CODE, name: "Forfeited cancellation fee income on asset sales", type: "INCOME" },
 ];
 
-export async function ensureAssetAcquisitionAccounts(tx: DbOrTx = db) {
-  await ensureDefaultAccounts();
+export async function ensureAssetAcquisitionAccounts(tx: DbOrTx = db, ctx?: Ctx) {
+  await ensureDefaultAccounts(ctx);
   for (const a of ASSET_ACQUISITION_ACCOUNTS) {
-    await tx.account.upsert({ where: { code: a.code }, create: a, update: {} });
+    await tx.account.upsert({ where: { code: a.code }, create: { ...a, ...orgScope(ctx) }, update: {} });
   }
 }
 
 /** Once a fiscal year at or after an entry's own year has an APPROVED financial-year close,
  * that year's published figures are final — an entry dated in or before it can no longer be
  * posted or voided. Mirrors fixedAssets.ts's assertNotLocked. */
-async function assertNotLocked(entryDate: Date, tx: DbOrTx = db) {
+async function assertNotLocked(entryDate: Date, tx: DbOrTx = db, ctx?: Ctx) {
   const lockingClose = await tx.financialYearClose.findFirst({
-    where: { status: "APPROVED", year: { gte: entryDate.getUTCFullYear() } },
+    where: { status: "APPROVED", year: { gte: entryDate.getUTCFullYear() }, ...orgScope(ctx) },
     orderBy: { year: "asc" },
   });
   if (lockingClose) {
@@ -127,20 +134,20 @@ async function assertNotLocked(entryDate: Date, tx: DbOrTx = db) {
 
 export async function listAccounts(ctx: Ctx) {
   requireView(ctx);
-  await ensureDefaultAccounts();
-  await ensureFixedAssetAccounts();
-  return db.account.findMany({ orderBy: { code: "asc" } });
+  await ensureDefaultAccounts(ctx);
+  await ensureFixedAssetAccounts(db, ctx);
+  return db.account.findMany({ where: { ...orgScope(ctx) }, orderBy: { code: "asc" } });
 }
 
 export async function createAccount(ctx: Ctx, input: { code: string; name: string; type: AccountType }) {
   requireManage(ctx);
   requireAdmin(ctx);
-  await ensureDefaultAccounts();
+  await ensureDefaultAccounts(ctx);
   const code = input.code.trim();
   const name = input.name.trim();
   if (!code) throw new Error("Enter an account code.");
   if (!name) throw new Error("Enter an account name.");
-  const account = await db.account.create({ data: { code, name, type: input.type } });
+  const account = await db.account.create({ data: { code, name, type: input.type, ...orgScope(ctx) } });
   await logAudit(ctx, { action: "LEDGER_ACCOUNT_CREATED", entityType: "Account", entityId: account.id, after: account });
   return account;
 }
@@ -148,7 +155,7 @@ export async function createAccount(ctx: Ctx, input: { code: string; name: strin
 export async function deactivateAccount(ctx: Ctx, id: string) {
   requireManage(ctx);
   requireAdmin(ctx);
-  const account = await db.account.update({ where: { id }, data: { isActive: false } });
+  const account = await db.account.update({ where: { id, ...orgScope(ctx) }, data: { isActive: false } });
   await logAudit(ctx, { action: "LEDGER_ACCOUNT_DEACTIVATED", entityType: "Account", entityId: id, after: account });
   return account;
 }
@@ -165,7 +172,7 @@ export async function postJournalEntry(
   tx: DbOrTx = db,
 ) {
   requireManage(ctx);
-  if (tx === db) await ensureDefaultAccounts();
+  if (tx === db) await ensureDefaultAccounts(ctx);
   const memo = input.memo.trim();
   if (!memo) throw new Error("Enter a memo for this entry.");
   if (input.lines.length < 2) throw new Error("A journal entry needs at least two lines.");
@@ -181,10 +188,10 @@ export async function postJournalEntry(
   if (totalDebit !== totalCredit) throw new Error(`This entry doesn't balance — debits (${totalDebit}) must equal credits (${totalCredit}).`);
 
   const entryDate = new Date(input.entryDate);
-  await assertNotLocked(entryDate, tx);
+  await assertNotLocked(entryDate, tx, ctx);
 
   const accountIds = [...new Set(input.lines.map((l) => l.accountId))];
-  const accounts = await tx.account.findMany({ where: { id: { in: accountIds } } });
+  const accounts = await tx.account.findMany({ where: { id: { in: accountIds }, ...orgScope(ctx) } });
   if (accounts.length !== accountIds.length) throw new Error("One or more accounts could not be found.");
   if (accounts.some((a) => !a.isActive)) throw new Error("One or more accounts are inactive and can no longer be posted to.");
 
@@ -195,8 +202,14 @@ export async function postJournalEntry(
       memo,
       postedById: ctx.userId,
       postedByName: ctx.name,
+      ...orgScope(ctx),
       lines: {
-        create: input.lines.map((l) => ({ accountId: l.accountId, debit: round2(num(l.debit)), credit: round2(num(l.credit)) })),
+        create: input.lines.map((l) => ({
+          accountId: l.accountId,
+          debit: round2(num(l.debit)),
+          credit: round2(num(l.credit)),
+          ...orgScope(ctx),
+        })),
       },
     },
     include: { lines: true },
@@ -209,12 +222,12 @@ export async function voidJournalEntry(ctx: Ctx, id: string, reason: string, tx:
   requireManage(ctx);
   const voidReason = reason.trim();
   if (!voidReason) throw new Error("Explain why this entry is being voided.");
-  const entry = await tx.journalEntry.findUniqueOrThrow({ where: { id } });
+  const entry = await tx.journalEntry.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (entry.voidedAt) throw new Error("This entry is already voided.");
-  await assertNotLocked(entry.entryDate, tx);
+  await assertNotLocked(entry.entryDate, tx, ctx);
 
   const updated = await tx.journalEntry.update({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     data: { voidedAt: new Date(), voidedById: ctx.userId, voidReason },
   });
   await logAudit(ctx, { action: "LEDGER_ENTRY_VOIDED", entityType: "JournalEntry", entityId: id, before: entry, after: updated });
@@ -223,11 +236,14 @@ export async function voidJournalEntry(ctx: Ctx, id: string, reason: string, tx:
 
 export async function listJournalEntries(ctx: Ctx, opts: { year?: number } = {}) {
   requireView(ctx);
-  await ensureDefaultAccounts();
+  await ensureDefaultAccounts(ctx);
   return db.journalEntry.findMany({
-    where: opts.year
-      ? { entryDate: { gte: new Date(Date.UTC(opts.year, 0, 1)), lt: new Date(Date.UTC(opts.year + 1, 0, 1)) } }
-      : {},
+    where: {
+      ...(opts.year
+        ? { entryDate: { gte: new Date(Date.UTC(opts.year, 0, 1)), lt: new Date(Date.UTC(opts.year + 1, 0, 1)) } }
+        : {}),
+      ...orgScope(ctx),
+    },
     include: { lines: { include: { account: true } } },
     orderBy: { entryDate: "desc" },
   });
@@ -235,7 +251,10 @@ export async function listJournalEntries(ctx: Ctx, opts: { year?: number } = {})
 
 export async function getJournalEntry(ctx: Ctx, id: string) {
   requireView(ctx);
-  return db.journalEntry.findUniqueOrThrow({ where: { id }, include: { lines: { include: { account: true } } } });
+  return db.journalEntry.findUniqueOrThrow({
+    where: { id, ...orgScope(ctx) },
+    include: { lines: { include: { account: true } } },
+  });
 }
 
 export interface LedgerTrialBalanceLine {
@@ -249,10 +268,10 @@ export interface LedgerTrialBalanceLine {
 
 export async function getLedgerTrialBalance(ctx: Ctx, opts: { asOf?: Date } = {}) {
   requireView(ctx);
-  await ensureDefaultAccounts();
+  await ensureDefaultAccounts(ctx);
   const asOf = opts.asOf ?? new Date();
   const lines = await db.journalEntryLine.findMany({
-    where: { journalEntry: { voidedAt: null, entryDate: { lte: asOf } } },
+    where: { journalEntry: { voidedAt: null, entryDate: { lte: asOf }, ...orgScope(ctx) }, ...orgScope(ctx) },
     include: { account: true },
   });
 

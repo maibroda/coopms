@@ -7,6 +7,7 @@ import { createSale, listSales, type SaleInput } from "@/lib/services/sales";
 import { logAudit, listAuditLog } from "@/lib/services/auditLog";
 import { createScenario } from "@/lib/services/dividendScenarios";
 import { declareOrRecomputeDraft, listDeclarations } from "@/lib/services/dividends";
+import { createAccount, postJournalEntry, listAccounts, listJournalEntries } from "@/lib/services/ledger";
 import { enterOrganizationContext } from "@/lib/auth/orgContext";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -14,7 +15,8 @@ import type { Ctx } from "@/lib/auth/context";
  * Phase 0 (prisma/schema.prisma's Organization model) gives every tenant-owned row an
  * organizationId. This suite proves two independent layers both actually isolate by org:
  *  - the explicit `organizationId: ctx.organizationId` scoping hand-added to members.ts,
- *    loans.ts, sales.ts, auditLog.ts and the dividends family (dividends.ts/dividendScenarios.ts);
+ *    loans.ts, sales.ts, auditLog.ts, the dividends family (dividends.ts/dividendScenarios.ts)
+ *    and the general ledger (ledger.ts);
  *  - the Prisma Client Extension in lib/db.ts, which auto-scopes every OTHER tenant model via
  *    AsyncLocalStorage — proven here against Contribution, a model nothing in this suite's hand
  *    edits touch directly.
@@ -94,6 +96,8 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
     await db.surplusDeclaration.deleteMany({ where: { year: { in: [2097, 2098] } } });
     await db.dividendAllocationScenario.deleteMany({ where: { key: { in: ["MULTIORG_TEST_A", "MULTIORG_TEST_B"] } } });
+    await db.journalEntry.deleteMany({ where: { reference: { in: ["MULTIORG-LEDGER-A", "MULTIORG-LEDGER-B"] } } });
+    await db.account.deleteMany({ where: { code: { in: ["MULTIORG-TEST-A", "MULTIORG-TEST-B"] } } });
     await db.member.deleteMany({ where: { membershipNumber: { startsWith: "MULTIORG-" } } });
     await db.user.deleteMany({ where: { email: { contains: "multiorg-" } } });
     await db.organization.deleteMany({ where: { id: { in: [orgA.id, orgB.id] } } });
@@ -218,6 +222,63 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
     await db.surplusDeclaration.deleteMany({ where: { year: { in: [2097, 2098] } } });
     await db.dividendAllocationScenario.deleteMany({ where: { key: { in: ["MULTIORG_TEST_A", "MULTIORG_TEST_B"] } } });
+  });
+
+  it("scopes Account/JournalEntry create/list to the caller's organization (explicit scoping in ledger.ts)", async () => {
+    // Account.code is a global unique business key (same PR A simplification as
+    // DividendAllocationScenario.key above), so each org needs its own uniquely-coded account.
+    const accountA = await createAccount(ctxA, { code: "MULTIORG-TEST-A", name: "Multiorg Test A Cash", type: "ASSET" });
+    const accountB = await createAccount(ctxB, { code: "MULTIORG-TEST-B", name: "Multiorg Test B Cash", type: "ASSET" });
+
+    expect(accountA.organizationId).toBe(orgA.id);
+    expect(accountB.organizationId).toBe(orgB.id);
+
+    const listedAccountsByA = await listAccounts(ctxA);
+    const listedAccountsByB = await listAccounts(ctxB);
+    const accountIdsA = listedAccountsByA.map((a) => a.id);
+    const accountIdsB = listedAccountsByB.map((a) => a.id);
+    expect(accountIdsA).toContain(accountA.id);
+    expect(accountIdsA).not.toContain(accountB.id);
+    expect(accountIdsB).toContain(accountB.id);
+    expect(accountIdsB).not.toContain(accountA.id);
+
+    const entryA = await postJournalEntry(ctxA, {
+      entryDate: new Date("2070-01-01"),
+      reference: "MULTIORG-LEDGER-A",
+      memo: "Multiorg Test A entry",
+      lines: [
+        { accountId: accountA.id, debit: 100, credit: 0 },
+        { accountId: accountA.id, debit: 0, credit: 100 },
+      ],
+    });
+    const entryB = await postJournalEntry(ctxB, {
+      entryDate: new Date("2070-01-01"),
+      reference: "MULTIORG-LEDGER-B",
+      memo: "Multiorg Test B entry",
+      lines: [
+        { accountId: accountB.id, debit: 200, credit: 0 },
+        { accountId: accountB.id, debit: 0, credit: 200 },
+      ],
+    });
+
+    expect(entryA.organizationId).toBe(orgA.id);
+    expect(entryB.organizationId).toBe(orgB.id);
+
+    const listedEntriesByA = await listJournalEntries(ctxA);
+    const listedEntriesByB = await listJournalEntries(ctxB);
+    const entryIdsA = listedEntriesByA.map((e) => e.id);
+    const entryIdsB = listedEntriesByB.map((e) => e.id);
+    expect(entryIdsA).toContain(entryA.id);
+    expect(entryIdsA).not.toContain(entryB.id);
+    expect(entryIdsB).toContain(entryB.id);
+    expect(entryIdsB).not.toContain(entryA.id);
+
+    // Clean up immediately rather than waiting for this file's own afterAll — same reasoning as
+    // the SurplusDeclaration test above: an unscoped read elsewhere (e.g. getLedgerTrialBalance
+    // called with a legacy no-org Ctx) would otherwise pick up these test entries for as long as
+    // this file's remaining tests run.
+    await db.journalEntry.deleteMany({ where: { reference: { in: ["MULTIORG-LEDGER-A", "MULTIORG-LEDGER-B"] } } });
+    await db.account.deleteMany({ where: { code: { in: ["MULTIORG-TEST-A", "MULTIORG-TEST-B"] } } });
   });
 
   it("auto-scopes an untouched model (Contribution) via the Prisma extension's AsyncLocalStorage context, with no explicit filter", async () => {

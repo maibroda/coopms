@@ -23,6 +23,10 @@ export function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "fixedAsset.manage")) throw new ForbiddenError("fixedAsset.manage");
 }
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
   const account = await tx.account.findUniqueOrThrow({ where: { code } });
   return account.id;
@@ -136,9 +140,9 @@ export async function validateFundingSource(tx: Db | Prisma.TransactionClient, i
 /** Once a fiscal year at or after an asset's acquisition year has an APPROVED financial-year
  * close, that year's published figures already reflect this asset's depreciation — the figures
  * that fed into them can no longer be silently changed. */
-async function assertNotLocked(acquisitionDate: Date, tx: Db | Prisma.TransactionClient = db) {
+async function assertNotLocked(acquisitionDate: Date, tx: Db | Prisma.TransactionClient = db, ctx?: Ctx) {
   const lockingClose = await tx.financialYearClose.findFirst({
-    where: { status: "APPROVED", year: { gte: acquisitionDate.getUTCFullYear() } },
+    where: { status: "APPROVED", year: { gte: acquisitionDate.getUTCFullYear() }, ...orgScope(ctx) },
     orderBy: { year: "asc" },
   });
   if (lockingClose) {
@@ -150,14 +154,14 @@ async function assertNotLocked(acquisitionDate: Date, tx: Db | Prisma.Transactio
 
 export async function listFixedAssets(ctx: Ctx) {
   requireView(ctx);
-  return db.fixedAsset.findMany({ orderBy: { acquisitionDate: "asc" } });
+  return db.fixedAsset.findMany({ where: { ...orgScope(ctx) }, orderBy: { acquisitionDate: "asc" } });
 }
 
 /** The body of createFixedAsset, parametrized over a transaction client so a bulk importer can
  * run many of these inside one shared transaction (atomic all-or-nothing) instead of each asset
  * committing on its own. */
 export async function createFixedAssetInTx(tx: Prisma.TransactionClient, ctx: Ctx, input: FixedAssetInput): Promise<FixedAsset> {
-  await ensureFixedAssetAccounts(tx);
+  await ensureFixedAssetAccounts(tx, ctx);
   await validateFundingSource(tx, input);
   // Deliberately no assertNotLocked here on the acquisition date: a historical asset can always
   // be registered later, even one acquired in an already-closed year — reports compute live and
@@ -177,6 +181,7 @@ export async function createFixedAssetInTx(tx: Prisma.TransactionClient, ctx: Ct
       fundingSourceAccountId: input.fundingSourceAccountId,
       fundingSourceNote: input.fundingSourceNote?.trim() || null,
       createdById: ctx.userId,
+      ...orgScope(ctx),
     },
   });
 
@@ -198,7 +203,7 @@ export async function createFixedAssetInTx(tx: Prisma.TransactionClient, ctx: Ct
     tx,
   );
 
-  const posted = await tx.fixedAsset.update({ where: { id: asset.id }, data: { acquisitionJournalEntryId: entry.id } });
+  const posted = await tx.fixedAsset.update({ where: { id: asset.id, ...orgScope(ctx) }, data: { acquisitionJournalEntryId: entry.id } });
   await logAudit(ctx, { action: "FIXED_ASSET_CREATED", entityType: "FixedAsset", entityId: posted.id, after: posted });
   return posted;
 }
@@ -212,7 +217,7 @@ export async function createFixedAsset(ctx: Ctx, input: FixedAssetInput) {
 export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetInput) {
   requireManage(ctx);
   validateFixedAssetInput(input);
-  const existing = await db.fixedAsset.findUniqueOrThrow({ where: { id } });
+  const existing = await db.fixedAsset.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status === "DISPOSED") throw new Error("This asset has been disposed — it can no longer be edited.");
 
   const financialFieldsChanged =
@@ -226,7 +231,7 @@ export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetIn
 
   if (!financialFieldsChanged) {
     const asset = await db.fixedAsset.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: { label: input.label.trim(), category: input.category?.trim() || null, fundingSourceNote: input.fundingSourceNote?.trim() || null },
     });
     await logAudit(ctx, { action: "FIXED_ASSET_UPDATED", entityType: "FixedAsset", entityId: id, before: existing, after: asset });
@@ -235,11 +240,11 @@ export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetIn
 
   // A later acquisition date than the one on file could still fall into an already-locked year
   // under the NEW date — check both.
-  await assertNotLocked(existing.acquisitionDate);
-  await assertNotLocked(input.acquisitionDate);
+  await assertNotLocked(existing.acquisitionDate, db, ctx);
+  await assertNotLocked(input.acquisitionDate, db, ctx);
 
   return db.$transaction(async (tx) => {
-    await ensureFixedAssetAccounts(tx);
+    await ensureFixedAssetAccounts(tx, ctx);
     await validateFundingSource(tx, input);
 
     if (existing.acquisitionJournalEntryId) {
@@ -263,7 +268,7 @@ export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetIn
     );
 
     const asset = await tx.fixedAsset.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: {
         label: input.label.trim(),
         category: input.category?.trim() || null,
@@ -285,12 +290,12 @@ export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetIn
 
 export async function deleteFixedAsset(ctx: Ctx, id: string) {
   requireManage(ctx);
-  const existing = await db.fixedAsset.findUniqueOrThrow({ where: { id } });
+  const existing = await db.fixedAsset.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.acquisitionJournalEntryId) {
     throw new Error("This asset has already been posted to the ledger — dispose of it instead of deleting it.");
   }
-  await assertNotLocked(existing.acquisitionDate);
-  await db.fixedAsset.delete({ where: { id } });
+  await assertNotLocked(existing.acquisitionDate, db, ctx);
+  await db.fixedAsset.delete({ where: { id, ...orgScope(ctx) } });
   await logAudit(ctx, { action: "FIXED_ASSET_DELETED", entityType: "FixedAsset", entityId: id, before: existing });
 }
 
@@ -306,13 +311,13 @@ export interface DisposeFixedAssetInput {
 export async function disposeFixedAsset(ctx: Ctx, id: string, input: DisposeFixedAssetInput) {
   requireManage(ctx);
   if (!(input.proceeds >= 0)) throw new Error("Disposal proceeds cannot be negative.");
-  const existing = await db.fixedAsset.findUniqueOrThrow({ where: { id } });
+  const existing = await db.fixedAsset.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status === "DISPOSED") throw new Error("This asset has already been disposed.");
   if (input.disposalDate.getTime() < existing.acquisitionDate.getTime()) {
     throw new Error("Disposal date cannot be before the asset's acquisition date.");
   }
-  await assertNotLocked(existing.acquisitionDate);
-  await assertNotLocked(input.disposalDate);
+  await assertNotLocked(existing.acquisitionDate, db, ctx);
+  await assertNotLocked(input.disposalDate, db, ctx);
 
   const disposalYear = input.disposalDate.getUTCFullYear();
   const asset: DepreciableAsset = {
@@ -329,8 +334,8 @@ export async function disposeFixedAsset(ctx: Ctx, id: string, input: DisposeFixe
   const gain = round2(proceeds - nbv); // positive = gain (credit), negative = loss (debit)
 
   return db.$transaction(async (tx) => {
-    await ensureFixedAssetAccounts(tx);
-    const proceedsAccount = await tx.account.findUnique({ where: { id: input.proceedsAccountId } });
+    await ensureFixedAssetAccounts(tx, ctx);
+    const proceedsAccount = await tx.account.findUnique({ where: { id: input.proceedsAccountId, ...orgScope(ctx) } });
     if (!proceedsAccount || !proceedsAccount.isActive) throw new Error("The selected proceeds account could not be found or is inactive.");
 
     const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE);
@@ -358,7 +363,7 @@ export async function disposeFixedAsset(ctx: Ctx, id: string, input: DisposeFixe
     );
 
     const disposed = await tx.fixedAsset.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: { status: "DISPOSED", disposalDate: input.disposalDate, disposalProceeds: proceeds, disposalJournalEntryId: entry.id },
     });
     await logAudit(ctx, { action: "FIXED_ASSET_DISPOSED", entityType: "FixedAsset", entityId: id, before: existing, after: disposed });
@@ -399,6 +404,7 @@ export async function getFixedAssetsAsOf(ctx: Ctx, year: number): Promise<FixedA
       // A disposed asset still counts for its own disposal year (a part-year presence) but drops
       // out of every later year — the register shouldn't keep showing NBV for something that's gone.
       OR: [{ disposalDate: null }, { disposalDate: { gte: new Date(Date.UTC(year, 0, 1)) } }],
+      ...orgScope(ctx),
     },
     orderBy: { acquisitionDate: "asc" },
     include: { fundingSourceAccount: true },
@@ -448,8 +454,8 @@ export async function getFixedAssetCashActivity(ctx: Ctx, year: number): Promise
   requireView(ctx);
   const { start, end } = { start: new Date(Date.UTC(year, 0, 1)), end: new Date(Date.UTC(year, 11, 31)) };
   const [acquired, disposed] = await Promise.all([
-    db.fixedAsset.aggregate({ _sum: { cost: true }, where: { acquisitionDate: { gte: start, lte: end } } }),
-    db.fixedAsset.aggregate({ _sum: { disposalProceeds: true }, where: { disposalDate: { gte: start, lte: end } } }),
+    db.fixedAsset.aggregate({ _sum: { cost: true }, where: { acquisitionDate: { gte: start, lte: end }, ...orgScope(ctx) } }),
+    db.fixedAsset.aggregate({ _sum: { disposalProceeds: true }, where: { disposalDate: { gte: start, lte: end }, ...orgScope(ctx) } }),
   ]);
   return {
     acquisitionsCost: round2(num(acquired._sum.cost)),

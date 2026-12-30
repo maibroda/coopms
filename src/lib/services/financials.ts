@@ -15,6 +15,10 @@ function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "dividend.manage")) throw new ForbiddenError("dividend.manage");
 }
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 function yearBounds(year: number): { start: Date; end: Date } {
   return { start: new Date(Date.UTC(year, 0, 1)), end: new Date(Date.UTC(year, 11, 31)) };
 }
@@ -26,7 +30,7 @@ function yearBounds(year: number): { start: Date; end: Date } {
 
 export async function listExpenses(ctx: Ctx, year: number) {
   requireView(ctx);
-  return db.expense.findMany({ where: { year }, orderBy: { createdAt: "asc" } });
+  return db.expense.findMany({ where: { year, ...orgScope(ctx) }, orderBy: { createdAt: "asc" } });
 }
 
 export async function addExpense(ctx: Ctx, input: { year: number; label: string; amount: number }) {
@@ -34,7 +38,7 @@ export async function addExpense(ctx: Ctx, input: { year: number; label: string;
   if (!input.label.trim()) throw new Error("Expense label is required.");
   if (!(input.amount > 0)) throw new Error("Expense amount must be greater than zero.");
   const expense = await db.expense.create({
-    data: { year: input.year, label: input.label.trim(), amount: round2(input.amount), recordedById: ctx.userId },
+    data: { year: input.year, label: input.label.trim(), amount: round2(input.amount), recordedById: ctx.userId, ...orgScope(ctx) },
   });
   await logAudit(ctx, { action: "EXPENSE_RECORDED", entityType: "Expense", entityId: expense.id, after: expense });
   return expense;
@@ -42,8 +46,8 @@ export async function addExpense(ctx: Ctx, input: { year: number; label: string;
 
 export async function deleteExpense(ctx: Ctx, id: string) {
   requireManage(ctx);
-  const expense = await db.expense.findUniqueOrThrow({ where: { id } });
-  await db.expense.delete({ where: { id } });
+  const expense = await db.expense.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
+  await db.expense.delete({ where: { id, ...orgScope(ctx) } });
   await logAudit(ctx, { action: "EXPENSE_DELETED", entityType: "Expense", entityId: id, before: expense });
 }
 
@@ -54,20 +58,20 @@ export async function deleteExpense(ctx: Ctx, id: string) {
 
 export async function listBankAccounts(ctx: Ctx) {
   requireView(ctx);
-  return db.bankAccount.findMany({ orderBy: { name: "asc" } });
+  return db.bankAccount.findMany({ where: { ...orgScope(ctx) }, orderBy: { name: "asc" } });
 }
 
 export async function createBankAccount(ctx: Ctx, name: string) {
   requireManage(ctx);
   if (!name.trim()) throw new Error("Bank account name is required.");
-  const account = await db.bankAccount.create({ data: { name: name.trim() } });
+  const account = await db.bankAccount.create({ data: { name: name.trim(), ...orgScope(ctx) } });
   await logAudit(ctx, { action: "BANK_ACCOUNT_CREATED", entityType: "BankAccount", entityId: account.id, after: account });
   return account;
 }
 
 export async function setBankAccountActive(ctx: Ctx, id: string, isActive: boolean) {
   requireManage(ctx);
-  const account = await db.bankAccount.update({ where: { id }, data: { isActive } });
+  const account = await db.bankAccount.update({ where: { id, ...orgScope(ctx) }, data: { isActive } });
   await logAudit(ctx, {
     action: isActive ? "BANK_ACCOUNT_ACTIVATED" : "BANK_ACCOUNT_DEACTIVATED",
     entityType: "BankAccount",
@@ -86,8 +90,8 @@ export interface BankBalanceRow {
 export async function getBankBalances(ctx: Ctx, year: number): Promise<BankBalanceRow[]> {
   requireView(ctx);
   const accounts = await db.bankAccount.findMany({
-    where: { isActive: true },
-    include: { balances: { where: { year } } },
+    where: { isActive: true, ...orgScope(ctx) },
+    include: { balances: { where: { year, ...orgScope(ctx) } } },
     orderBy: { name: "asc" },
   });
   return accounts.map((a) => ({ bankAccountId: a.id, name: a.name, balance: num(a.balances[0]?.balance) }));
@@ -97,8 +101,8 @@ export async function setBankAccountBalance(ctx: Ctx, input: { bankAccountId: st
   requireManage(ctx);
   if (input.balance < 0) throw new Error("Bank balance cannot be negative.");
   const row = await db.bankAccountBalance.upsert({
-    where: { bankAccountId_year: { bankAccountId: input.bankAccountId, year: input.year } },
-    create: { bankAccountId: input.bankAccountId, year: input.year, balance: round2(input.balance), recordedById: ctx.userId },
+    where: { bankAccountId_year: { bankAccountId: input.bankAccountId, year: input.year }, ...orgScope(ctx) },
+    create: { bankAccountId: input.bankAccountId, year: input.year, balance: round2(input.balance), recordedById: ctx.userId, ...orgScope(ctx) },
     update: { balance: round2(input.balance), recordedById: ctx.userId },
   });
   await logAudit(ctx, { action: "BANK_BALANCE_RECORDED", entityType: "BankAccountBalance", entityId: row.id, after: row });
@@ -132,12 +136,12 @@ export interface YearCloseInput {
 
 export async function getYearClose(ctx: Ctx, year: number) {
   requireView(ctx);
-  return db.financialYearClose.findUnique({ where: { year } });
+  return db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } });
 }
 
 export async function listYearCloses(ctx: Ctx) {
   requireView(ctx);
-  return db.financialYearClose.findMany({ orderBy: { year: "desc" } });
+  return db.financialYearClose.findMany({ where: { ...orgScope(ctx) }, orderBy: { year: "desc" } });
 }
 
 const OPTIONAL_PRIOR_YEAR_FIELDS = [
@@ -154,7 +158,7 @@ export async function saveYearClose(ctx: Ctx, input: YearCloseInput) {
   if (!Number.isInteger(input.year) || input.year < 2000 || input.year > 2100) {
     throw new Error("Enter a valid financial year.");
   }
-  const existing = await db.financialYearClose.findUnique({ where: { year: input.year } });
+  const existing = await db.financialYearClose.findUnique({ where: { year: input.year, ...orgScope(ctx) } });
   if (existing?.status === "APPROVED") {
     throw new Error(`${input.year}'s financial year close is already approved and locked.`);
   }
@@ -187,8 +191,8 @@ export async function saveYearClose(ctx: Ctx, input: YearCloseInput) {
   };
 
   const row = await db.financialYearClose.upsert({
-    where: { year: input.year },
-    create: { year: input.year, ...data },
+    where: { year: input.year, ...orgScope(ctx) },
+    create: { year: input.year, ...data, ...orgScope(ctx) },
     update: data,
   });
 
@@ -204,7 +208,7 @@ export async function saveYearClose(ctx: Ctx, input: YearCloseInput) {
 
 export async function approveYearClose(ctx: Ctx, year: number) {
   requireManage(ctx);
-  const existing = await db.financialYearClose.findUniqueOrThrow({ where: { year } });
+  const existing = await db.financialYearClose.findUniqueOrThrow({ where: { year, ...orgScope(ctx) } });
   if (existing.status === "APPROVED") throw new Error("This financial year close is already approved.");
 
   // Post the year's depreciation charge to the ledger first, as a parallel audit record — same
@@ -213,14 +217,16 @@ export async function approveYearClose(ctx: Ctx, year: number) {
   // any entry dated in this year, including this one. Guarded by `reference` so a depreciation
   // entry for a given year is never posted twice.
   const depreciationReference = `depreciation-${year}`;
-  const alreadyPosted = await db.journalEntry.findFirst({ where: { reference: depreciationReference, voidedAt: null } });
+  const alreadyPosted = await db.journalEntry.findFirst({
+    where: { reference: depreciationReference, voidedAt: null, ...orgScope(ctx) },
+  });
   if (!alreadyPosted) {
     const fixedAssets = await getFixedAssetsAsOf(ctx, year);
     if (fixedAssets.totalDepreciationChargeThisYear > 0) {
-      await ensureFixedAssetAccounts();
+      await ensureFixedAssetAccounts(undefined, ctx);
       const [depreciationExpense, accumulatedDepreciation] = await Promise.all([
-        db.account.findUniqueOrThrow({ where: { code: DEPRECIATION_EXPENSE_CODE } }),
-        db.account.findUniqueOrThrow({ where: { code: ACCUMULATED_DEPRECIATION_CODE } }),
+        db.account.findUniqueOrThrow({ where: { code: DEPRECIATION_EXPENSE_CODE, ...orgScope(ctx) } }),
+        db.account.findUniqueOrThrow({ where: { code: ACCUMULATED_DEPRECIATION_CODE, ...orgScope(ctx) } }),
       ]);
       await postJournalEntry(ctx, {
         entryDate: new Date(Date.UTC(year, 11, 31)),
@@ -235,7 +241,7 @@ export async function approveYearClose(ctx: Ctx, year: number) {
   }
 
   const row = await db.financialYearClose.update({
-    where: { year },
+    where: { year, ...orgScope(ctx) },
     data: { status: "APPROVED", closedById: ctx.userId, closedAt: new Date() },
   });
   await logAudit(ctx, {
@@ -258,9 +264,9 @@ export async function approveYearClose(ctx: Ctx, year: number) {
 /** A loan's (or sale's) combined principal+interest+penalty balance as at `cutoff`: the last
  * repayment's balanceAfter on or before that date, or the full initial obligation if the loan
  * had started by then with no repayments yet, or 0 if it hadn't started. */
-async function outstandingLoanBalanceAsOf(cutoff: Date): Promise<number> {
+async function outstandingLoanBalanceAsOf(cutoff: Date, ctx?: Ctx): Promise<number> {
   const loans = await db.loan.findMany({
-    where: { status: { notIn: ["PENDING", "REJECTED"] } },
+    where: { status: { notIn: ["PENDING", "REJECTED"] }, ...orgScope(ctx) },
     select: {
       startMonth: true,
       totalRepayment: true,
@@ -277,9 +283,9 @@ async function outstandingLoanBalanceAsOf(cutoff: Date): Promise<number> {
   );
 }
 
-async function outstandingSalesBalanceAsOf(cutoff: Date): Promise<number> {
+async function outstandingSalesBalanceAsOf(cutoff: Date, ctx?: Ctx): Promise<number> {
   const sales = await db.productSale.findMany({
-    where: { status: { notIn: ["PENDING", "REJECTED"] } },
+    where: { status: { notIn: ["PENDING", "REJECTED"] }, ...orgScope(ctx) },
     select: {
       startMonth: true,
       totalRepayment: true,
@@ -296,48 +302,57 @@ async function outstandingSalesBalanceAsOf(cutoff: Date): Promise<number> {
   );
 }
 
-async function savingsAsOf(cutoff: Date): Promise<number> {
+async function savingsAsOf(cutoff: Date, ctx?: Ctx): Promise<number> {
   const [members, contributions] = await Promise.all([
-    db.member.aggregate({ _sum: { openingSavingsBalance: true } }),
-    db.contribution.aggregate({ _sum: { amount: true }, where: { month: { lte: cutoff } } }),
+    db.member.aggregate({ _sum: { openingSavingsBalance: true }, where: { ...orgScope(ctx) } }),
+    db.contribution.aggregate({ _sum: { amount: true }, where: { month: { lte: cutoff }, ...orgScope(ctx) } }),
   ]);
   return round2(num(members._sum.openingSavingsBalance) + num(contributions._sum.amount));
 }
 
-async function savingsDuring(start: Date, end: Date): Promise<number> {
-  const result = await db.contribution.aggregate({ _sum: { amount: true }, where: { month: { gte: start, lte: end } } });
+async function savingsDuring(start: Date, end: Date, ctx?: Ctx): Promise<number> {
+  const result = await db.contribution.aggregate({
+    _sum: { amount: true },
+    where: { month: { gte: start, lte: end }, ...orgScope(ctx) },
+  });
   return round2(num(result._sum.amount));
 }
 
-async function loansGrantedDuring(start: Date, end: Date): Promise<number> {
+async function loansGrantedDuring(start: Date, end: Date, ctx?: Ctx): Promise<number> {
   const result = await db.loan.aggregate({
     _sum: { loanAmount: true },
-    where: { status: { notIn: ["PENDING", "REJECTED"] }, startMonth: { gte: start, lte: end } },
+    where: { status: { notIn: ["PENDING", "REJECTED"] }, startMonth: { gte: start, lte: end }, ...orgScope(ctx) },
   });
   return round2(num(result._sum.loanAmount));
 }
 
-async function loanPrincipalRepaidDuring(start: Date, end: Date): Promise<number> {
-  const result = await db.loanRepayment.aggregate({ _sum: { principal: true }, where: { month: { gte: start, lte: end } } });
+async function loanPrincipalRepaidDuring(start: Date, end: Date, ctx?: Ctx): Promise<number> {
+  const result = await db.loanRepayment.aggregate({
+    _sum: { principal: true },
+    where: { month: { gte: start, lte: end }, ...orgScope(ctx) },
+  });
   return round2(num(result._sum.principal));
 }
 
-async function loanInterestDuring(start: Date, end: Date): Promise<number> {
-  const result = await db.loanRepayment.aggregate({ _sum: { interest: true }, where: { month: { gte: start, lte: end } } });
+async function loanInterestDuring(start: Date, end: Date, ctx?: Ctx): Promise<number> {
+  const result = await db.loanRepayment.aggregate({
+    _sum: { interest: true },
+    where: { month: { gte: start, lte: end }, ...orgScope(ctx) },
+  });
   return round2(num(result._sum.interest));
 }
 
 /** Cash actually paid out in dividends within [start, end]. DividendClaim has no amount of its
  * own — the per-member figure lives on the sibling DividendAllocation (declarationId+memberId),
  * so this joins PAID claims paid in the period to their allocation's totalDividend. */
-async function dividendsPaidDuring(start: Date, end: Date): Promise<number> {
+async function dividendsPaidDuring(start: Date, end: Date, ctx?: Ctx): Promise<number> {
   const claims = await db.dividendClaim.findMany({
-    where: { status: "PAID", paymentDate: { gte: start, lte: end } },
+    where: { status: "PAID", paymentDate: { gte: start, lte: end }, ...orgScope(ctx) },
     select: { declarationId: true, memberId: true },
   });
   if (claims.length === 0) return 0;
   const allocations = await db.dividendAllocation.findMany({
-    where: { OR: claims.map((c) => ({ declarationId: c.declarationId, memberId: c.memberId })) },
+    where: { OR: claims.map((c) => ({ declarationId: c.declarationId, memberId: c.memberId })), ...orgScope(ctx) },
     select: { totalDividend: true },
   });
   return round2(sum(allocations.map((a) => num(a.totalDividend))));
@@ -359,7 +374,7 @@ export interface TradingAccount {
  * installment credit, not wholesale trading. No live source; entirely from the year's close. */
 export async function getTradingAccount(ctx: Ctx, year: number): Promise<TradingAccount> {
   requireView(ctx);
-  const close = await db.financialYearClose.findUnique({ where: { year } });
+  const close = await db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } });
   const salesOfCommodities = num(close?.salesOfCommodities);
   const purchasesOfCommodities = num(close?.purchasesOfCommodities);
   const closingStock = num(close?.closingStock);
@@ -395,9 +410,9 @@ export async function getProfitOrLoss(ctx: Ctx, year: number): Promise<ProfitOrL
   const { start, end } = yearBounds(year);
   const [trading, close, interestOnLoansNormal, expenseRows, fixedAssets] = await Promise.all([
     getTradingAccount(ctx, year),
-    db.financialYearClose.findUnique({ where: { year } }),
-    loanInterestDuring(start, end),
-    db.expense.findMany({ where: { year }, orderBy: { createdAt: "asc" } }),
+    db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } }),
+    loanInterestDuring(start, end, ctx),
+    db.expense.findMany({ where: { year, ...orgScope(ctx) }, orderBy: { createdAt: "asc" } }),
     getFixedAssetsAsOf(ctx, year),
   ]);
   const interestOnLoansLand = num(close?.landInterestIncome);
@@ -470,19 +485,19 @@ export async function getStatementOfFinancialPosition(ctx: Ctx, year: number): P
   const { end } = yearBounds(year);
   const [close, settings, bankBalances, loanToMembersNormal, tradeDebtors, membersOrdinarySavings, declaration, profitOrLoss, priorFunds, fixedAssets] =
     await Promise.all([
-      db.financialYearClose.findUnique({ where: { year } }),
+      db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } }),
       getSettings(),
       getBankBalances(ctx, year),
-      outstandingLoanBalanceAsOf(end),
-      outstandingSalesBalanceAsOf(end),
-      savingsAsOf(end),
+      outstandingLoanBalanceAsOf(end, ctx),
+      outstandingSalesBalanceAsOf(end, ctx),
+      savingsAsOf(end, ctx),
       // Only an APPROVED declaration counts here — a DRAFT is freely editable/deletable, and
       // the standing rule is to never show an unposted figure in a financial statement.
-      db.surplusDeclaration.findFirst({ where: { year, status: "APPROVED" } }),
+      db.surplusDeclaration.findFirst({ where: { year, status: "APPROVED", ...orgScope(ctx) } }),
       getProfitOrLoss(ctx, year),
       db.surplusDeclaration.aggregate({
         _sum: { reserveFundAmount: true, educationFundAmount: true },
-        where: { status: "APPROVED", year: { lte: year } },
+        where: { status: "APPROVED", year: { lte: year }, ...orgScope(ctx) },
       }),
       getFixedAssetsAsOf(ctx, year),
     ]);
@@ -581,15 +596,15 @@ export async function getComparativeAnalysis(ctx: Ctx, year: number): Promise<Co
 
   const [thisClose, priorClose, savingsBegin, savingsDuringYear, savingsEnd, loansBegin, loansGranted, loansRefunded, loansEnd] =
     await Promise.all([
-      db.financialYearClose.findUnique({ where: { year } }),
-      db.financialYearClose.findUnique({ where: { year: year - 1 } }),
-      savingsAsOf(new Date(Date.UTC(year - 1, 11, 31))),
-      savingsDuring(start, end),
-      savingsAsOf(end),
-      outstandingLoanBalanceAsOf(new Date(Date.UTC(year - 1, 11, 31))),
-      loansGrantedDuring(start, end),
-      loanPrincipalRepaidDuring(start, end),
-      outstandingLoanBalanceAsOf(end),
+      db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } }),
+      db.financialYearClose.findUnique({ where: { year: year - 1, ...orgScope(ctx) } }),
+      savingsAsOf(new Date(Date.UTC(year - 1, 11, 31)), ctx),
+      savingsDuring(start, end, ctx),
+      savingsAsOf(end, ctx),
+      outstandingLoanBalanceAsOf(new Date(Date.UTC(year - 1, 11, 31)), ctx),
+      loansGrantedDuring(start, end, ctx),
+      loanPrincipalRepaidDuring(start, end, ctx),
+      outstandingLoanBalanceAsOf(end, ctx),
     ]);
 
   const savingsThisYear = movement(savingsBegin, savingsDuringYear, null, savingsEnd);
@@ -600,13 +615,13 @@ export async function getComparativeAnalysis(ctx: Ctx, year: number): Promise<Co
   if (priorClose) {
     // A prior year has actually been closed in-app — derive its own movement the same way.
     const [pBegin, pDuring, pEnd, lBegin, lGranted, lRefunded, lEnd] = await Promise.all([
-      savingsAsOf(new Date(Date.UTC(year - 2, 11, 31))),
-      savingsDuring(priorYearStart, priorYearEnd),
-      savingsAsOf(priorYearEnd),
-      outstandingLoanBalanceAsOf(new Date(Date.UTC(year - 2, 11, 31))),
-      loansGrantedDuring(priorYearStart, priorYearEnd),
-      loanPrincipalRepaidDuring(priorYearStart, priorYearEnd),
-      outstandingLoanBalanceAsOf(priorYearEnd),
+      savingsAsOf(new Date(Date.UTC(year - 2, 11, 31)), ctx),
+      savingsDuring(priorYearStart, priorYearEnd, ctx),
+      savingsAsOf(priorYearEnd, ctx),
+      outstandingLoanBalanceAsOf(new Date(Date.UTC(year - 2, 11, 31)), ctx),
+      loansGrantedDuring(priorYearStart, priorYearEnd, ctx),
+      loanPrincipalRepaidDuring(priorYearStart, priorYearEnd, ctx),
+      outstandingLoanBalanceAsOf(priorYearEnd, ctx),
     ]);
     savingsLastYear = movement(pBegin, pDuring, null, pEnd);
     loansLastYear = movement(lBegin, lGranted, lRefunded, lEnd);
@@ -675,7 +690,7 @@ export async function getTrialBalance(ctx: Ctx, year: number): Promise<TrialBala
     getSettings(),
     db.surplusDeclaration.aggregate({
       _sum: { reserveFundAmount: true, educationFundAmount: true },
-      where: { status: "APPROVED", year: { lt: year } },
+      where: { status: "APPROVED", year: { lt: year }, ...orgScope(ctx) },
     }),
   ]);
   // "At start" means before this year's own appropriation — strictly prior years only, unlike
@@ -760,10 +775,10 @@ export async function getCashFlowStatement(ctx: Ctx, year: number): Promise<Cash
       getStatementOfFinancialPosition(ctx, year - 1),
       getFixedAssetsAsOf(ctx, year),
       getFixedAssetCashActivity(ctx, year),
-      dividendsPaidDuring(start, end),
+      dividendsPaidDuring(start, end, ctx),
       getBankBalances(ctx, year),
       getBankBalances(ctx, year - 1),
-      db.bankAccountBalance.findFirst({ where: { year: year - 1 } }),
+      db.bankAccountBalance.findFirst({ where: { year: year - 1, ...orgScope(ctx) } }),
     ]);
 
   const loansThis = sofpThis.assets.loanToMembersNormal + sofpThis.assets.loanToMembersOther;
