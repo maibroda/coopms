@@ -1460,10 +1460,11 @@ model AssetAllocation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  owners        AssetAllocationOwner[]
-  instalments   AssetInstalment[]
-  payments      AssetPayment[]
-  cancellations AssetCancellation[]
+  owners          AssetAllocationOwner[]
+  instalments     AssetInstalment[]
+  payments        AssetPayment[]
+  cancellations   AssetCancellation[]
+  ownershipRecord AssetOwnershipRecord?
 
   @@index([applicationId])
   @@index([unitId])
@@ -1624,6 +1625,49 @@ model AssetCancellation {
 
   @@index([allocationId])
   @@index([status])
+}
+
+// Phase 5 — the ownership/legal-documentation lifecycle, kept as a state machine independent of
+// AssetAllocation.status (the payment-side status): ALLOCATED/DEPOSIT_PAID/INSTALMENT_IN_PROGRESS/
+// FULLY_PAID auto-advance (syncOwnershipStage in assetOwnership.ts, re-derived from the allocation's
+// own payment state after every schedule generation/payment/restructuring/cancellation — a cancelled
+// allocation always lands on CLOSED); OWNERSHIP_PENDING_DOCUMENTATION onward only ever moves via an
+// explicit staff action (startOwnershipDocumentation/transferOwnership/closeOwnershipRecord), never
+// automatically, so being fully paid never by itself transfers ownership. One row per allocation,
+// created at allocation time and lazily backfilled on first read for any allocation that predates
+// this phase.
+enum AssetOwnershipStage {
+  ALLOCATED
+  DEPOSIT_PAID
+  INSTALMENT_IN_PROGRESS
+  FULLY_PAID
+  OWNERSHIP_PENDING_DOCUMENTATION
+  OWNERSHIP_TRANSFERRED
+  CLOSED
+}
+
+model AssetOwnershipRecord {
+  id             String              @id @default(cuid())
+  allocationId   String              @unique
+  allocation     AssetAllocation     @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  stage          AssetOwnershipStage @default(ALLOCATED)
+  stageUpdatedAt DateTime            @default(now())
+
+  // Set only by transferOwnership — the one deliberate, approvals.manage-gated action that moves
+  // this record into OWNERSHIP_TRANSFERRED.
+  transferredById String?
+  transferredAt   DateTime?
+  transferNote    String?
+
+  // Set only by closeOwnershipRecord — administrative file-closing once transfer is on record.
+  closedById String?
+  closedAt   DateTime?
+  closeNote  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([stage])
 }
 
 enum NotificationChannel {

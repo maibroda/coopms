@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { num, round2 } from "@/lib/money";
 import { logAudit } from "./auditLog";
+import { createOwnershipRecord, syncOwnershipStage } from "./assetOwnership";
 import type { Ctx } from "@/lib/auth/context";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
 
@@ -75,6 +76,7 @@ export async function allocateAsset(ctx: Ctx, input: AllocateInput) {
         include: { owners: true },
       });
       await tx.assetUnit.update({ where: { id: unit.id }, data: { status: "ALLOCATED" } });
+      await createOwnershipRecord(tx, allocation.id);
       allocations.push(allocation);
     }
     const updatedApplication = await tx.assetApplication.update({ where: { id: application.id }, data: { status: "ALLOCATED" } });
@@ -116,6 +118,7 @@ export async function cancelAllocation(ctx: Ctx, id: string, reason: string) {
     if (application.status === "ALLOCATED") {
       await tx.assetApplication.update({ where: { id: application.id }, data: { status: "APPROVED" } });
     }
+    await syncOwnershipStage(tx, id);
     await logAudit(ctx, { action: "ASSET_ALLOCATION_CANCELLED", entityType: "AssetAllocation", entityId: id, before: existing, after: updated });
     return updated;
   });
