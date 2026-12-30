@@ -5,6 +5,7 @@ import { logAudit } from "./auditLog";
 import { getCachedAssetPurchaseSettings } from "./settings";
 import type { Ctx } from "@/lib/auth/context";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
+import type { AssetApplicationStatus } from "@prisma/client";
 
 function requirePerm(ctx: Ctx, perm: "assetAcquisition.view" | "assetAcquisition.manage" | "self.request" | "approvals.manage") {
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
@@ -218,7 +219,7 @@ export async function cancelApplication(ctx: Ctx, id: string) {
 export async function listApplications(ctx: Ctx, opts: { assetId?: string; memberId?: string; status?: string } = {}) {
   requirePerm(ctx, "assetAcquisition.view");
   return db.assetApplication.findMany({
-    where: { assetId: opts.assetId, memberId: opts.memberId, status: opts.status as any },
+    where: { assetId: opts.assetId, memberId: opts.memberId, status: opts.status ? (opts.status as AssetApplicationStatus) : undefined },
     include: { asset: true, member: true },
     orderBy: { createdAt: "desc" },
   });

@@ -4,6 +4,7 @@ import { logAudit } from "./auditLog";
 import { createOwnershipRecord, syncOwnershipStage } from "./assetOwnership";
 import type { Ctx } from "@/lib/auth/context";
 import { can, ForbiddenError } from "@/lib/auth/permissions";
+import type { AssetAllocationStatus } from "@prisma/client";
 
 function requirePerm(ctx: Ctx, perm: "assetAcquisition.view" | "assetAcquisition.manage") {
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
@@ -127,7 +128,7 @@ export async function cancelAllocation(ctx: Ctx, id: string, reason: string) {
 export async function listAllocations(ctx: Ctx, opts: { assetId?: string; status?: string } = {}) {
   requirePerm(ctx, "assetAcquisition.view");
   return db.assetAllocation.findMany({
-    where: { status: opts.status as any, unit: opts.assetId ? { assetId: opts.assetId } : undefined },
+    where: { status: opts.status ? (opts.status as AssetAllocationStatus) : undefined, unit: opts.assetId ? { assetId: opts.assetId } : undefined },
     include: { unit: { include: { asset: true } }, owners: { include: { member: true } }, application: { include: { member: true } } },
     orderBy: { createdAt: "desc" },
   });
