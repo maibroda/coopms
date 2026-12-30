@@ -17,6 +17,11 @@ function requireView(ctx: Ctx) {
   if (!can(ctx.role, "dividend.view")) throw new ForbiddenError("dividend.view");
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 const MAX_PROOF_FILE_SIZE = 5 * 1024 * 1024;
 const ALLOWED_PROOF_MIME_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 
@@ -44,6 +49,7 @@ export async function listClaims(
     declarationId,
     status: opts.status,
     paymentMethod: opts.paymentMethod,
+    ...orgScope(ctx),
   };
   const [items, total] = await Promise.all([
     db.dividendClaim.findMany({
@@ -65,7 +71,7 @@ export async function listClaims(
 export async function getPaymentProof(ctx: Ctx, claimId: string) {
   requireView(ctx);
   const claim = await db.dividendClaim.findUniqueOrThrow({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     select: { proofOfPaymentFileName: true, proofOfPaymentMimeType: true, proofOfPaymentData: true },
   });
   if (!claim.proofOfPaymentData) throw new Error("No proof-of-payment file is attached to this claim.");
@@ -82,7 +88,7 @@ export async function verifyBankDetails(ctx: Ctx, claimId: string) {
     throw new ForbiddenError("dividend.manage");
   }
   const claim = await db.dividendClaim.findUniqueOrThrow({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     include: { declaration: true, member: { select: { fullName: true } } },
   });
   if (claim.paymentMethod !== "BANK") throw new Error("Only bank-payment claims need bank-detail verification.");
@@ -90,7 +96,7 @@ export async function verifyBankDetails(ctx: Ctx, claimId: string) {
     throw new Error(`Cannot verify bank details from status ${claim.status}.`);
   }
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: {
       bankVerifiedAt: new Date(),
       bankVerifiedById: ctx.userId,
@@ -127,7 +133,7 @@ export async function verifyBankDetails(ctx: Ctx, claimId: string) {
 export async function recheckBankDetails(ctx: Ctx, claimId: string) {
   requireManage(ctx);
   const claim = await db.dividendClaim.findUniqueOrThrow({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     include: { member: { select: { fullName: true, bankName: true, bankAccountNumber: true, bankAccountName: true } } },
   });
   if (claim.status !== "MISSING_BANK_DETAILS") {
@@ -139,7 +145,7 @@ export async function recheckBankDetails(ctx: Ctx, claimId: string) {
   }
 
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: {
       status: "PENDING_VERIFICATION",
       bankName: bankName.trim(),
@@ -164,7 +170,7 @@ export async function recheckBankDetails(ctx: Ctx, claimId: string) {
 export async function approveForPayment(ctx: Ctx, claimId: string) {
   requireManage(ctx);
   const claim = await db.dividendClaim.findUniqueOrThrow({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     include: { declaration: true, member: { select: { fullName: true } } },
   });
   if (claim.paymentMethod !== "BANK") throw new Error("Only bank-payment claims go through payment approval.");
@@ -175,7 +181,7 @@ export async function approveForPayment(ctx: Ctx, claimId: string) {
     throw new Error("Bank details must be independently verified before this claim can be approved for payment.");
   }
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: { status: "APPROVED_FOR_PAYMENT", approvedById: ctx.userId, approvedByName: ctx.name },
   });
   await logAudit(ctx, {
@@ -203,7 +209,7 @@ export async function approveForPayment(ctx: Ctx, claimId: string) {
  * one who starts processing. */
 export async function startProcessing(ctx: Ctx, claimId: string) {
   requireProcess(ctx);
-  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId }, include: { declaration: true } });
+  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) }, include: { declaration: true } });
   if (claim.status !== "APPROVED_FOR_PAYMENT") {
     throw new Error(`Cannot start processing from status ${claim.status} — must be approved for payment first.`);
   }
@@ -212,7 +218,7 @@ export async function startProcessing(ctx: Ctx, claimId: string) {
       `Separation of duties: ${claim.approvedByName ?? "you"} already approved this claim for payment. A different authorized user must process the payment.`,
     );
   }
-  const updated = await db.dividendClaim.update({ where: { id: claimId }, data: { status: "PAYMENT_PROCESSING" } });
+  const updated = await db.dividendClaim.update({ where: { id: claimId, ...orgScope(ctx) }, data: { status: "PAYMENT_PROCESSING" } });
   await logAudit(ctx, {
     action: "DIVIDEND_CLAIM_PAYMENT_PROCESSING",
     entityType: "DividendClaim",
@@ -237,7 +243,7 @@ export async function markProcessed(
   input: { paymentReference: string; paymentDate: Date; proofOfPaymentNote?: string; proofFile?: ProofFileInput },
 ) {
   requireProcess(ctx);
-  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId }, include: { declaration: true } });
+  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) }, include: { declaration: true } });
   if (claim.status !== "APPROVED_FOR_PAYMENT" && claim.status !== "PAYMENT_PROCESSING") {
     throw new Error(`Cannot mark paid from status ${claim.status} — must be approved for payment first.`);
   }
@@ -250,7 +256,7 @@ export async function markProcessed(
   if (input.proofFile) validateProofFile(input.proofFile);
 
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: {
       status: "PAID",
       paymentReference: input.paymentReference.trim(),
@@ -292,12 +298,12 @@ export async function markProcessed(
 export async function markFailed(ctx: Ctx, claimId: string, reason: string) {
   requireProcess(ctx);
   if (!reason.trim()) throw new Error("A reason is required to mark a payment as failed.");
-  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId }, include: { declaration: true } });
+  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) }, include: { declaration: true } });
   if (claim.status !== "APPROVED_FOR_PAYMENT" && claim.status !== "PAYMENT_PROCESSING") {
     throw new Error(`Cannot mark failed from status ${claim.status}.`);
   }
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: { status: "DISPUTED", disputeNote: reason.trim() },
   });
   await logAudit(ctx, {
@@ -323,10 +329,10 @@ export async function markFailed(ctx: Ctx, claimId: string, reason: string) {
  * original disputeNote (why it failed) is kept on the record; `note` is only for the audit log. */
 export async function resolveDispute(ctx: Ctx, claimId: string, note?: string) {
   requireManage(ctx);
-  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId } });
+  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) } });
   if (claim.status !== "DISPUTED") throw new Error(`Cannot resolve a dispute from status ${claim.status} — this claim is not disputed.`);
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: { status: "PENDING_VERIFICATION", bankVerifiedAt: null, bankVerifiedById: null, bankVerifiedByName: null },
   });
   await logAudit(ctx, {
@@ -356,13 +362,13 @@ export async function cancelClaim(ctx: Ctx, claimId: string, reason: string) {
   requireManage(ctx);
   if (ctx.role !== "ADMIN") throw new Error("Only an Admin can cancel a dividend claim.");
   if (!reason.trim()) throw new Error("A reason is required to cancel a claim.");
-  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId }, include: { declaration: true } });
+  const claim = await db.dividendClaim.findUniqueOrThrow({ where: { id: claimId, ...orgScope(ctx) }, include: { declaration: true } });
   if (claim.status === "CANCELLED") throw new Error("This claim is already cancelled.");
   if (!CANCELLABLE_STATUSES.includes(claim.status)) {
     throw new Error(`Cannot cancel a claim with status ${claim.status} — money has already moved or been reinvested.`);
   }
   const updated = await db.dividendClaim.update({
-    where: { id: claimId },
+    where: { id: claimId, ...orgScope(ctx) },
     data: { status: "CANCELLED", cancelledAt: new Date(), cancelledById: ctx.userId, cancelledByName: ctx.name, cancelReason: reason.trim() },
   });
   await logAudit(ctx, {
@@ -431,8 +437,8 @@ export interface Reconciliation {
  * missingBankDetails + unclaimed. Surfaced as-computed, never forced to balance. */
 export async function reconciliation(ctx: Ctx, declarationId: string): Promise<Reconciliation> {
   requireView(ctx);
-  const claims = await db.dividendClaim.findMany({ where: { declarationId }, omit: { proofOfPaymentData: true } });
-  const allocations = await db.dividendAllocation.findMany({ where: { declarationId } });
+  const claims = await db.dividendClaim.findMany({ where: { declarationId, ...orgScope(ctx) }, omit: { proofOfPaymentData: true } });
+  const allocations = await db.dividendAllocation.findMany({ where: { declarationId, ...orgScope(ctx) } });
   const byMember = new Map(claims.map((c) => [c.memberId, c]));
 
   let declared = 0;
@@ -493,7 +499,7 @@ export async function reconciliation(ctx: Ctx, declarationId: string): Promise<R
 export async function getClaimsForExport(ctx: Ctx, declarationId: string) {
   requireView(ctx);
   return db.dividendClaim.findMany({
-    where: { declarationId },
+    where: { declarationId, ...orgScope(ctx) },
     include: { member: { select: { membershipNumber: true, fullName: true } } },
     orderBy: { createdAt: "asc" },
     omit: { proofOfPaymentData: true },

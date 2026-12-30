@@ -12,6 +12,11 @@ function requireView(ctx: Ctx) {
   if (!can(ctx.role, "dividend.view")) throw new ForbiddenError("dividend.view");
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 /**
  * Seeds the two scenarios already in production use (SAVINGS 60%, LOAN_REPAYMENT 40%, both
  * *_TOTAL basis) the first time this is read, if the table is still empty — same
@@ -21,7 +26,11 @@ function requireView(ctx: Ctx) {
 async function ensureDefaults() {
   const count = await db.dividendAllocationScenario.count();
   if (count > 0) return;
+  // skipDuplicates (not just the count check above) so this is safe to call concurrently — several
+  // test workers (or requests) hitting an empty table at the same moment must not both insert the
+  // same `key`, which is unique; without it, whichever loses the race hits a unique-constraint error.
   await db.dividendAllocationScenario.createMany({
+    skipDuplicates: true,
     data: [
       {
         key: "SAVINGS",
@@ -48,7 +57,7 @@ async function ensureDefaults() {
 export async function listScenarios(ctx: Ctx) {
   requireView(ctx);
   await ensureDefaults();
-  return db.dividendAllocationScenario.findMany({ orderBy: { sortOrder: "asc" } });
+  return db.dividendAllocationScenario.findMany({ where: orgScope(ctx), orderBy: { sortOrder: "asc" } });
 }
 
 /** Active scenarios' percentages, read live — used both to validate before declaring and to
@@ -56,7 +65,7 @@ export async function listScenarios(ctx: Ctx) {
 export async function activeScenariosSum(ctx: Ctx): Promise<number> {
   requireView(ctx);
   await ensureDefaults();
-  const active = await db.dividendAllocationScenario.findMany({ where: { isActive: true } });
+  const active = await db.dividendAllocationScenario.findMany({ where: { isActive: true, ...orgScope(ctx) } });
   return round2(active.reduce((a, s) => a + num(s.percentage), 0) * 100);
 }
 
@@ -89,6 +98,7 @@ export async function createScenario(ctx: Ctx, input: ScenarioInput) {
       inactiveMemberTreatment: input.inactiveMemberTreatment,
       newJoinerTreatment: input.newJoinerTreatment,
       sortOrder,
+      ...orgScope(ctx),
     },
   });
   await logAudit(ctx, { action: "DIVIDEND_SCENARIO_CREATED", entityType: "DividendAllocationScenario", entityId: row.id, after: row });
@@ -99,9 +109,9 @@ export async function updateScenario(ctx: Ctx, id: string, input: Omit<ScenarioI
   requireManage(ctx);
   if (!input.label.trim()) throw new Error("Label is required.");
   validatePercentage(input.percentage);
-  const before = await db.dividendAllocationScenario.findUniqueOrThrow({ where: { id } });
+  const before = await db.dividendAllocationScenario.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   const row = await db.dividendAllocationScenario.update({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     data: {
       label: input.label.trim(),
       percentage: input.percentage,
@@ -117,7 +127,7 @@ export async function updateScenario(ctx: Ctx, id: string, input: Omit<ScenarioI
 
 export async function setScenarioActive(ctx: Ctx, id: string, isActive: boolean) {
   requireManage(ctx);
-  const row = await db.dividendAllocationScenario.update({ where: { id }, data: { isActive } });
+  const row = await db.dividendAllocationScenario.update({ where: { id, ...orgScope(ctx) }, data: { isActive } });
   await logAudit(ctx, {
     action: isActive ? "DIVIDEND_SCENARIO_ENABLED" : "DIVIDEND_SCENARIO_DISABLED",
     entityType: "DividendAllocationScenario",
@@ -131,9 +141,9 @@ export async function setScenarioActive(ctx: Ctx, id: string, isActive: boolean)
  * DividendScenarioSnapshot references its key, disable it instead so history stays intact. */
 export async function deleteScenario(ctx: Ctx, id: string) {
   requireManage(ctx);
-  const scenario = await db.dividendAllocationScenario.findUniqueOrThrow({ where: { id } });
-  const used = await db.dividendScenarioSnapshot.findFirst({ where: { scenarioKey: scenario.key } });
+  const scenario = await db.dividendAllocationScenario.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
+  const used = await db.dividendScenarioSnapshot.findFirst({ where: { scenarioKey: scenario.key, ...orgScope(ctx) } });
   if (used) throw new Error(`"${scenario.label}" has been used in a past declaration and cannot be deleted — disable it instead.`);
-  await db.dividendAllocationScenario.delete({ where: { id } });
+  await db.dividendAllocationScenario.delete({ where: { id, ...orgScope(ctx) } });
   await logAudit(ctx, { action: "DIVIDEND_SCENARIO_DELETED", entityType: "DividendAllocationScenario", entityId: id, before: scenario });
 }
