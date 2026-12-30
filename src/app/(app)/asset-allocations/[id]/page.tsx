@@ -14,6 +14,10 @@ import { AssetPaymentForm } from "@/components/forms/asset-payment-form";
 import { AssetRestructureForm } from "@/components/forms/asset-restructure-form";
 import { AssetCancellationProposeButton } from "@/components/forms/asset-cancellation-propose-button";
 import { listAssetCancellationsForAllocation } from "@/lib/services/assetCancellations";
+import { getOwnershipRecord } from "@/lib/services/assetOwnership";
+import { listAssetDocuments } from "@/lib/services/assetAcquisitions";
+import { AssetOwnershipDocuments } from "@/components/forms/asset-ownership-documents";
+import { StartOwnershipDocumentationButton, TransferOwnershipButton, CloseOwnershipRecordButton } from "@/components/forms/asset-ownership-actions";
 
 export default async function AssetAllocationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requirePage("assetAcquisition.view");
@@ -28,6 +32,16 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
   const hasPendingCancellation = cancellations.some((c) => c.status === "PROPOSED");
   const outstandingBalance = Number(allocation.outstandingBalance ?? 0);
 
+  const canApprove = can(ctx.role, "approvals.manage");
+  const ownershipRecord = await getOwnershipRecord(ctx, id);
+  const ownershipStage = ownershipRecord.stage;
+  const isTransferredOrClosed = ownershipStage === "OWNERSHIP_TRANSFERRED" || ownershipStage === "CLOSED";
+  const ownershipDocuments =
+    ownershipStage === "OWNERSHIP_PENDING_DOCUMENTATION" || ownershipStage === "OWNERSHIP_TRANSFERRED" || ownershipStage === "CLOSED"
+      ? await listAssetDocuments(ctx, "OWNERSHIP_RECORD", ownershipRecord.id)
+      : [];
+  const hasTransferDocument = ownershipDocuments.some((d) => d.documentType === "OWNERSHIP_TRANSFER");
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -37,14 +51,70 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
               {allocation.unit.asset.title} — {allocation.unit.unitLabel}
             </h1>
             <StatusBadge status={allocation.status} />
+            <StatusBadge status={ownershipStage} />
           </div>
           <p className="text-sm text-muted-foreground">Allocated {fmtDate(allocation.allocatedAt)}</p>
         </div>
-        {canManage && allocation.status === "ACTIVE" && !hasSchedule && <AssetAllocationCancelButton allocationId={id} />}
-        {canManage && allocation.status === "ACTIVE" && hasSchedule && !hasPendingCancellation && outstandingBalance > 0 && (
+        {canManage && allocation.status === "ACTIVE" && !hasSchedule && !isTransferredOrClosed && <AssetAllocationCancelButton allocationId={id} />}
+        {canManage && allocation.status === "ACTIVE" && hasSchedule && !hasPendingCancellation && outstandingBalance > 0 && !isTransferredOrClosed && (
           <AssetCancellationProposeButton allocationId={id} />
         )}
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Ownership</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 p-4 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={ownershipStage} />
+            <span className="text-xs text-muted-foreground">Updated {fmtDate(ownershipRecord.stageUpdatedAt)}</span>
+          </div>
+          {ownershipRecord.transferredAt && (
+            <div>
+              <span className="text-muted-foreground">Ownership transferred:</span> {fmtDate(ownershipRecord.transferredAt)}
+              {ownershipRecord.transferNote && <span className="text-muted-foreground"> — {ownershipRecord.transferNote}</span>}
+            </div>
+          )}
+          {ownershipRecord.closedAt && (
+            <div>
+              <span className="text-muted-foreground">Closed:</span> {fmtDate(ownershipRecord.closedAt)}
+              {ownershipRecord.closeNote && <span className="text-muted-foreground"> — {ownershipRecord.closeNote}</span>}
+            </div>
+          )}
+          {canManage && ownershipStage === "FULLY_PAID" && <StartOwnershipDocumentationButton allocationId={id} />}
+          {ownershipStage === "OWNERSHIP_PENDING_DOCUMENTATION" && (
+            <div className="space-y-3">
+              {canApprove && <TransferOwnershipButton allocationId={id} hasTransferDocument={hasTransferDocument} />}
+              <AssetOwnershipDocuments
+                allocationId={id}
+                ownershipRecordId={ownershipRecord.id}
+                canManage={canManage}
+                documents={ownershipDocuments.map((d) => ({ id: d.id, documentType: d.documentType, fileName: d.fileName, createdAt: d.createdAt.toISOString() }))}
+              />
+            </div>
+          )}
+          {ownershipStage === "OWNERSHIP_TRANSFERRED" && (
+            <div className="space-y-3">
+              {canManage && <CloseOwnershipRecordButton allocationId={id} />}
+              <AssetOwnershipDocuments
+                allocationId={id}
+                ownershipRecordId={ownershipRecord.id}
+                canManage={canManage}
+                documents={ownershipDocuments.map((d) => ({ id: d.id, documentType: d.documentType, fileName: d.fileName, createdAt: d.createdAt.toISOString() }))}
+              />
+            </div>
+          )}
+          {ownershipStage === "CLOSED" && ownershipDocuments.length > 0 && (
+            <AssetOwnershipDocuments
+              allocationId={id}
+              ownershipRecordId={ownershipRecord.id}
+              canManage={false}
+              documents={ownershipDocuments.map((d) => ({ id: d.id, documentType: d.documentType, fileName: d.fileName, createdAt: d.createdAt.toISOString() }))}
+            />
+          )}
+        </CardContent>
+      </Card>
 
       {allocation.cancellationReason && (
         <Card>

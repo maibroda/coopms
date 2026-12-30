@@ -2,6 +2,7 @@ import { db, type Db } from "@/lib/db";
 import { num, round2 } from "@/lib/money";
 import { calcAssetInstalmentSchedule, type InstalmentFrequency, type RepaymentType } from "@/lib/calc";
 import { logAudit } from "./auditLog";
+import { syncOwnershipStage } from "./assetOwnership";
 import { getCachedAssetPurchaseSettings } from "./settings";
 import { notifyMany, activeStaffUserIds } from "./notifications";
 import {
@@ -172,6 +173,7 @@ export async function generateInstalmentSchedule(ctx: Ctx, allocationId: string,
       include: { instalments: { orderBy: { periodIndex: "asc" } } },
     });
 
+    await syncOwnershipStage(tx, allocationId);
     await logAudit(ctx, { action: "ASSET_INSTALMENT_SCHEDULE_GENERATED", entityType: "AssetAllocation", entityId: allocationId, after: updated });
     return updated;
   });
@@ -361,6 +363,7 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
       where: { id: allocationId },
       data: { outstandingBalance: balanceAfter, status: balanceAfter <= 0 ? "COMPLETED" : undefined },
     });
+    await syncOwnershipStage(tx, allocationId);
 
     await logAudit(ctx, {
       action: "ASSET_PAYMENT_RECORDED",
@@ -588,6 +591,7 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
       },
     });
 
+    await syncOwnershipStage(tx, allocationId);
     await logAudit(ctx, {
       action: "ASSET_ALLOCATION_RESTRUCTURED",
       entityType: "AssetAllocation",

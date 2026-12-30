@@ -1,6 +1,7 @@
 import { db, type Db } from "@/lib/db";
 import { num, round2 } from "@/lib/money";
 import { logAudit } from "./auditLog";
+import { syncOwnershipStage } from "./assetOwnership";
 import { getCachedAssetPurchaseSettings } from "./settings";
 import {
   postJournalEntry,
@@ -171,6 +172,7 @@ export async function approveAssetCancellation(ctx: Ctx, id: string, input: Appr
     if (application.status === "ALLOCATED") {
       await tx.assetApplication.update({ where: { id: application.id }, data: { status: "APPROVED" } });
     }
+    await syncOwnershipStage(tx, allocation.id);
 
     const updatedCancellation = await tx.assetCancellation.update({
       where: { id },

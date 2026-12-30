@@ -48,6 +48,12 @@ const STATUS_TONE: Record<string, Tone> = {
   PARTIALLY_PAID: "violet",
   PROPOSED: "amber",
   SUPERSEDED: "gray",
+  DEPOSIT_PAID: "blue",
+  INSTALMENT_IN_PROGRESS: "violet",
+  FULLY_PAID: "green",
+  OWNERSHIP_PENDING_DOCUMENTATION: "amber",
+  OWNERSHIP_TRANSFERRED: "green",
+  CLOSED: "gray",
 };
 
 export function Badge({
