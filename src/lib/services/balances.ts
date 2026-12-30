@@ -11,6 +11,10 @@ function requirePerm(ctx: Ctx) {
   if (!can(ctx.role, "member.manage")) throw new ForbiddenError("member.manage");
 }
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export async function generateBalanceTemplate(): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Balances");
@@ -113,7 +117,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
       status = "FAILED";
       message = "Amount must be a non-negative number.";
     } else {
-      const member = await db.member.findUnique({ where: { membershipNumber } });
+      const member = await db.member.findUnique({ where: { membershipNumber, ...orgScope(ctx) } });
       if (!member) {
         status = "FAILED";
         message = `No member found with ID ${membershipNumber}.`;
@@ -166,6 +170,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
               approvedById: ctx.userId,
               approvedAt: new Date(),
               note: "Opening balance brought forward from manual records.",
+              ...orgScope(ctx),
             },
           });
         }
@@ -174,11 +179,11 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
         }
       } else {
         if (codeRaw === "SAVINGS") {
-          await db.member.update({ where: { id: member.id }, data: { openingSavingsBalance: round2(amount) } });
+          await db.member.update({ where: { id: member.id, ...orgScope(ctx) }, data: { openingSavingsBalance: round2(amount) } });
         } else if (codeRaw === "SHARE_CAPITAL") {
-          await db.member.update({ where: { id: member.id }, data: { openingShareCapitalBalance: round2(amount) } });
+          await db.member.update({ where: { id: member.id, ...orgScope(ctx) }, data: { openingShareCapitalBalance: round2(amount) } });
         } else {
-          await db.member.update({ where: { id: member.id }, data: { openingLoanBalance: round2(amount) } });
+          await db.member.update({ where: { id: member.id, ...orgScope(ctx) }, data: { openingLoanBalance: round2(amount) } });
         }
         if (fullNameInFile && fullNameInFile.toLowerCase() !== member.fullName.toLowerCase()) {
           message = `Applied, but name in file ("${fullNameInFile}") differs from record ("${member.fullName}").`;
@@ -197,6 +202,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
       fileName,
       importedById: ctx.userId,
       asOfDate: new Date(asOfDate),
+      ...orgScope(ctx),
       rows: {
         create: results.map((r) => ({
           rowNumber: r.rowNumber,
@@ -206,6 +212,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
           amount: r.amount,
           status: r.status,
           message: r.message,
+          ...orgScope(ctx),
         })),
       },
     },
@@ -224,6 +231,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
 export async function listBalanceImports(ctx: Ctx) {
   requirePerm(ctx);
   return db.balanceImport.findMany({
+    where: { ...orgScope(ctx) },
     orderBy: { createdAt: "desc" },
     include: { rows: true },
     take: 20,

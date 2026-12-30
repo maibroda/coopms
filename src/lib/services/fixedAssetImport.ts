@@ -14,6 +14,10 @@ import type { DepreciationMethod } from "@prisma/client";
 
 const MAX_ROWS = 300;
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 const COLUMNS = [
   { header: "Label", key: "label" },
   { header: "Category (optional)", key: "category" },
@@ -109,7 +113,7 @@ export async function importFixedAssets(ctx: Ctx, fileName: string, buffer: Buff
     return typeof v === "number" ? v : Number(v);
   };
 
-  await ensureFixedAssetAccounts();
+  await ensureFixedAssetAccounts(db, ctx);
 
   const errors: FixedAssetImportRowError[] = [];
   const validInputs: FixedAssetInput[] = [];
@@ -131,7 +135,7 @@ export async function importFixedAssets(ctx: Ctx, fileName: string, buffer: Buff
 
       const fundingCode = cell(row, fundingCodeCol);
       if (!fundingCode) throw new Error("Funding source account code is required.");
-      const fundingAccount = await db.account.findFirst({ where: { code: fundingCode } });
+      const fundingAccount = await db.account.findFirst({ where: { code: fundingCode, ...orgScope(ctx) } });
       if (!fundingAccount) throw new Error(`No account found with code "${fundingCode}".`);
 
       const input: FixedAssetInput = {
