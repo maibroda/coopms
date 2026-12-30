@@ -26,7 +26,11 @@ function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> 
 async function ensureDefaults() {
   const count = await db.dividendAllocationScenario.count();
   if (count > 0) return;
+  // skipDuplicates (not just the count check above) so this is safe to call concurrently — several
+  // test workers (or requests) hitting an empty table at the same moment must not both insert the
+  // same `key`, which is unique; without it, whichever loses the race hits a unique-constraint error.
   await db.dividendAllocationScenario.createMany({
+    skipDuplicates: true,
     data: [
       {
         key: "SAVINGS",
