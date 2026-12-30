@@ -1,17 +1,26 @@
 import { requirePage } from "@/lib/auth/session";
 import { can } from "@/lib/auth/permissions";
 import { getAllocation } from "@/lib/services/assetAllocations";
-import { naira } from "@/lib/money";
+import { getCachedAssetPurchaseSettings } from "@/lib/services/settings";
+import { listAccounts } from "@/lib/services/ledger";
+import { naira, round2 } from "@/lib/money";
 import { fmtDate } from "@/lib/dates";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/badge";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { AssetAllocationCancelButton } from "@/components/forms/asset-allocation-cancel-button";
+import { AssetScheduleGenerateForm } from "@/components/forms/asset-schedule-generate-form";
+import { AssetPaymentForm } from "@/components/forms/asset-payment-form";
 
 export default async function AssetAllocationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requirePage("assetAcquisition.view");
   const { id } = await params;
   const allocation = await getAllocation(ctx, id);
   const canManage = can(ctx.role, "assetAcquisition.manage");
+  const hasSchedule = allocation.numberOfInstalments != null;
+  const accounts = canManage && hasSchedule ? await listAccounts(ctx) : [];
+  const fundingAccounts = accounts.filter((a) => a.type !== "INCOME" && a.type !== "EXPENSE");
+  const purchaseSettings = !hasSchedule && canManage ? await getCachedAssetPurchaseSettings() : null;
 
   return (
     <div className="space-y-4">
@@ -68,6 +77,104 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
           ))}
         </CardContent>
       </Card>
+
+      {!hasSchedule && canManage && allocation.status === "ACTIVE" && purchaseSettings && (
+        <AssetScheduleGenerateForm
+          allocationId={id}
+          defaultDepositAmount={round2((Number(allocation.sellingPrice) * purchaseSettings.minDepositPercent) / 100)}
+          defaultInterestRate={purchaseSettings.defaultInterestRatePercent}
+        />
+      )}
+
+      {hasSchedule && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <CardTitle>Payment plan</CardTitle>
+            {canManage && allocation.status === "ACTIVE" && Number(allocation.outstandingBalance) > 0 && (
+              <AssetPaymentForm
+                allocationId={id}
+                accounts={fundingAccounts.map((a) => ({ id: a.id, code: a.code, name: a.name }))}
+                outstandingBalance={Number(allocation.outstandingBalance)}
+              />
+            )}
+          </CardHeader>
+          <CardContent className="grid gap-x-6 gap-y-2 p-4 text-sm sm:grid-cols-2">
+            <div>
+              <span className="text-muted-foreground">Deposit:</span> {naira(allocation.depositAmount)}
+            </div>
+            <div>
+              <span className="text-muted-foreground">Admin charge:</span> {naira(allocation.adminChargeAmount)}
+            </div>
+            <div>
+              <span className="text-muted-foreground">Interest rate:</span> {Number(allocation.interestRate)}%
+            </div>
+            <div>
+              <span className="text-muted-foreground">Total payable:</span> {naira(allocation.totalPayable)}
+            </div>
+            <div>
+              <span className="text-muted-foreground">Outstanding balance:</span> {naira(allocation.outstandingBalance)}
+            </div>
+          </CardContent>
+          <Table>
+            <THead>
+              <TR>
+                <TH>#</TH>
+                <TH>Kind</TH>
+                <TH>Due date</TH>
+                <TH>Amount due</TH>
+                <TH>Amount paid</TH>
+                <TH>Status</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {allocation.instalments.map((row) => (
+                <TR key={row.id}>
+                  <TD>{row.periodIndex + 1}</TD>
+                  <TD>{row.kind.replace(/_/g, " ")}</TD>
+                  <TD>{fmtDate(row.dueDate)}</TD>
+                  <TD>{naira(row.amountDue)}</TD>
+                  <TD>{naira(row.amountPaid)}</TD>
+                  <TD>
+                    <StatusBadge status={row.status} />
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </Card>
+      )}
+
+      {hasSchedule && allocation.payments.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Payment history</CardTitle>
+          </CardHeader>
+          <Table>
+            <THead>
+              <TR>
+                <TH>Date</TH>
+                <TH>Amount</TH>
+                <TH>Channel</TH>
+                <TH>Destination</TH>
+                <TH>Discount</TH>
+                <TH>Balance after</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {allocation.payments.map((p) => (
+                <TR key={p.id}>
+                  <TD>{fmtDate(p.paidOn)}</TD>
+                  <TD>{naira(p.amount)}</TD>
+                  <TD>{p.channel.replace(/_/g, " ")}</TD>
+                  <TD>{p.destinationAccount.name}</TD>
+                  <TD>{Number(p.discountApplied) > 0 ? naira(p.discountApplied) : "—"}</TD>
+                  <TD>{naira(p.balanceAfter)}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </Card>
+      )}
     </div>
   );
 }

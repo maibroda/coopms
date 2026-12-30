@@ -43,10 +43,12 @@ const DEFAULT_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
   { code: "5090", name: "Other expense", type: "EXPENSE" },
 ];
 
+/** skipDuplicates (not a count-then-createMany check) so this is safe to call concurrently —
+ * several test workers (or requests) calling this against an empty table at the same moment must
+ * not race: without it, two callers can both see count === 0 and both attempt the same inserts,
+ * and whichever loses hits a unique-constraint error on `code` instead of a clean no-op. */
 async function ensureDefaultAccounts() {
-  const count = await db.account.count();
-  if (count > 0) return;
-  await db.account.createMany({ data: DEFAULT_ACCOUNTS });
+  await db.account.createMany({ data: DEFAULT_ACCOUNTS, skipDuplicates: true });
 }
 
 // Account codes the fixed-asset register posts to (acquisition, disposal, annual depreciation) —
@@ -62,6 +64,14 @@ export const DEPRECIATION_EXPENSE_CODE = "5020";
 // Asset Acquisition & Member Ownership module — property bought for eventual resale to members
 // gets inventory treatment here, never FIXED_ASSET_ACCOUNT_CODE's depreciation treatment above.
 export const PROPERTY_HELD_FOR_SALE_CODE = "1080";
+// Phase 3 (instalment collection): the receivable a unit converts into once its payment plan is
+// generated, and the three income lines recognized at that same moment (margin, interest, and any
+// admin charge — all upfront, not deferred across the life of the plan; see assetPayments.ts).
+export const ASSET_INSTALMENT_RECEIVABLE_CODE = "1090";
+export const ASSET_SALE_GAIN_CODE = "4050";
+export const ASSET_INTEREST_INCOME_CODE = "4060";
+export const ASSET_ADMIN_CHARGE_INCOME_CODE = "4070";
+export const ASSET_LATE_PENALTY_INCOME_CODE = "4080";
 
 // Accounts the fixed-asset register needs (funding sources, the contra-asset/expense pair for
 // depreciation, and the disposal gain/loss plug) — added after DEFAULT_ACCOUNTS already shipped,
@@ -86,6 +96,11 @@ export async function ensureFixedAssetAccounts(tx: DbOrTx = db) {
 
 const ASSET_ACQUISITION_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
   { code: PROPERTY_HELD_FOR_SALE_CODE, name: "Property held for sale to members", type: "ASSET" },
+  { code: ASSET_INSTALMENT_RECEIVABLE_CODE, name: "Instalment receivable from members", type: "ASSET" },
+  { code: ASSET_SALE_GAIN_CODE, name: "Gain on sale of assets to members", type: "INCOME" },
+  { code: ASSET_INTEREST_INCOME_CODE, name: "Interest income on asset instalment sales", type: "INCOME" },
+  { code: ASSET_ADMIN_CHARGE_INCOME_CODE, name: "Administrative charges on asset sales", type: "INCOME" },
+  { code: ASSET_LATE_PENALTY_INCOME_CODE, name: "Late penalty income on asset instalments", type: "INCOME" },
 ];
 
 export async function ensureAssetAcquisitionAccounts(tx: DbOrTx = db) {

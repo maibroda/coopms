@@ -104,6 +104,11 @@ export async function updateAssetPurchaseSettingsAction(v: V) {
         blockIfLoanDefaulted: v.blockIfLoanDefaulted === "true" || v.blockIfLoanDefaulted === "on",
         minDepositPercent: Number(v.minDepositPercent),
         maxInstalmentMonths: Number(v.maxInstalmentMonths),
+        defaultInterestRatePercent: Number(v.defaultInterestRatePercent),
+        adminChargePercent: Number(v.adminChargePercent),
+        latePenaltyRatePercent: Number(v.latePenaltyRatePercent),
+        gracePeriodDays: Number(v.gracePeriodDays),
+        earlyRepaymentDiscountPercent: Number(v.earlyRepaymentDiscountPercent),
       });
       return { message: "Asset purchase policy updated." };
     },

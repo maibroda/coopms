@@ -11,6 +11,11 @@ export function AssetPurchaseSettingsForm({ settings }: { settings: AssetPurchas
   const [blockIfLoanDefaulted, setBlockIfLoanDefaulted] = useState(settings.blockIfLoanDefaulted);
   const [minDepositPercent, setMinDepositPercent] = useState(String(settings.minDepositPercent));
   const [maxInstalmentMonths, setMaxInstalmentMonths] = useState(String(settings.maxInstalmentMonths));
+  const [defaultInterestRatePercent, setDefaultInterestRatePercent] = useState(String(settings.defaultInterestRatePercent));
+  const [adminChargePercent, setAdminChargePercent] = useState(String(settings.adminChargePercent));
+  const [latePenaltyRatePercent, setLatePenaltyRatePercent] = useState(String(settings.latePenaltyRatePercent));
+  const [gracePeriodDays, setGracePeriodDays] = useState(String(settings.gracePeriodDays));
+  const [earlyRepaymentDiscountPercent, setEarlyRepaymentDiscountPercent] = useState(String(settings.earlyRepaymentDiscountPercent));
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -26,6 +31,11 @@ export function AssetPurchaseSettingsForm({ settings }: { settings: AssetPurchas
         blockIfLoanDefaulted: String(blockIfLoanDefaulted),
         minDepositPercent,
         maxInstalmentMonths,
+        defaultInterestRatePercent,
+        adminChargePercent,
+        latePenaltyRatePercent,
+        gracePeriodDays,
+        earlyRepaymentDiscountPercent,
       });
       if (!r.ok) return setError(r.error ?? "Something went wrong.");
       setSuccess(r.message ?? "Saved.");
@@ -50,6 +60,34 @@ export function AssetPurchaseSettingsForm({ settings }: { settings: AssetPurchas
         <div className="space-y-1">
           <Label htmlFor="maxInstalmentMonths">Maximum instalment duration (months)</Label>
           <Input id="maxInstalmentMonths" type="number" min="1" step="1" value={maxInstalmentMonths} onChange={(e) => setMaxInstalmentMonths(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="defaultInterestRatePercent">Default interest rate (%)</Label>
+          <Input id="defaultInterestRatePercent" type="number" min="0" step="0.01" value={defaultInterestRatePercent} onChange={(e) => setDefaultInterestRatePercent(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="adminChargePercent">Admin charge (% of selling price)</Label>
+          <Input id="adminChargePercent" type="number" min="0" max="100" step="0.01" value={adminChargePercent} onChange={(e) => setAdminChargePercent(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="latePenaltyRatePercent">Late penalty rate (%)</Label>
+          <Input id="latePenaltyRatePercent" type="number" min="0" max="100" step="0.01" value={latePenaltyRatePercent} onChange={(e) => setLatePenaltyRatePercent(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gracePeriodDays">Grace period before a late penalty applies (days)</Label>
+          <Input id="gracePeriodDays" type="number" min="0" step="1" value={gracePeriodDays} onChange={(e) => setGracePeriodDays(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="earlyRepaymentDiscountPercent">Early-repayment interest discount (%)</Label>
+          <Input
+            id="earlyRepaymentDiscountPercent"
+            type="number"
+            min="0"
+            max="100"
+            step="0.01"
+            value={earlyRepaymentDiscountPercent}
+            onChange={(e) => setEarlyRepaymentDiscountPercent(e.target.value)}
+          />
         </div>
       </div>
       <label className="flex items-center gap-2 text-sm">

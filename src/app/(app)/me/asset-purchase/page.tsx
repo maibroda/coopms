@@ -1,9 +1,10 @@
 import { redirect } from "next/navigation";
 import { requirePage } from "@/lib/auth/session";
 import { listAvailableAssetsForMembers, listMyApplications, checkAssetPurchaseEligibility } from "@/lib/services/assetApplications";
+import { listMyAssetAllocations } from "@/lib/services/assetPayments";
 import { naira } from "@/lib/money";
 import { fmtDate } from "@/lib/dates";
-import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatusBadge } from "@/components/ui/badge";
 import { AssetApplicationForm } from "@/components/forms/asset-application-form";
@@ -11,10 +12,11 @@ import { AssetApplicationForm } from "@/components/forms/asset-application-form"
 export default async function MyAssetPurchasePage() {
   const ctx = await requirePage("self.request");
   if (!ctx.memberId) redirect("/me");
-  const [assets, applications, eligibility] = await Promise.all([
+  const [assets, applications, eligibility, myAllocations] = await Promise.all([
     listAvailableAssetsForMembers(ctx),
     listMyApplications(ctx),
     checkAssetPurchaseEligibility(ctx.memberId),
+    listMyAssetAllocations(ctx),
   ]);
 
   return (
@@ -67,6 +69,48 @@ export default async function MyAssetPurchasePage() {
           initialEligibility={eligibility}
         />
       )}
+
+      {myAllocations.map((allocation) => (
+        <Card key={allocation.id}>
+          <CardHeader>
+            <CardTitle>
+              {allocation.unit.asset.title} — {allocation.unit.unitLabel}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-x-6 gap-y-2 p-4 text-sm sm:grid-cols-2">
+            <div>
+              <span className="text-muted-foreground">Total payable:</span> {naira(allocation.totalPayable)}
+            </div>
+            <div>
+              <span className="text-muted-foreground">Outstanding balance:</span> {naira(allocation.outstandingBalance)}
+            </div>
+          </CardContent>
+          <Table>
+            <THead>
+              <TR>
+                <TH>#</TH>
+                <TH>Due date</TH>
+                <TH>Amount due</TH>
+                <TH>Amount paid</TH>
+                <TH>Status</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {allocation.instalments.map((row) => (
+                <TR key={row.id}>
+                  <TD>{row.periodIndex + 1}</TD>
+                  <TD>{fmtDate(row.dueDate)}</TD>
+                  <TD>{naira(row.amountDue)}</TD>
+                  <TD>{naira(row.amountPaid)}</TD>
+                  <TD>
+                    <StatusBadge status={row.status} />
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </Card>
+      ))}
 
       <Card>
         <CardHeader>

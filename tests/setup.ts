@@ -21,3 +21,12 @@ function clearProviderEnv() {
 }
 clearProviderEnv();
 beforeEach(clearProviderEnv);
+
+// Several test files look up a seeded account (e.g. code "1010") directly in their own
+// `beforeAll`, assuming some other test file's setup already created it — true only by luck of
+// vitest's worker scheduling. Seeding it here, once per worker before that worker's own test file
+// runs, removes the dependency on run order. Imported dynamically (not statically) so this
+// module's own `config()` call above sets DATABASE_URL before `@/lib/db` reads it at import time.
+const { ensureFixedAssetAccounts, ensureAssetAcquisitionAccounts } = await import("@/lib/services/ledger");
+await ensureFixedAssetAccounts();
+await ensureAssetAcquisitionAccounts();

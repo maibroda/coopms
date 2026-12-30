@@ -1143,6 +1143,7 @@ model Account {
   lines                       JournalEntryLine[]
   fundingForAssets            FixedAsset[]       @relation("FixedAssetFundingSource")
   fundingForAssetAcquisitions AssetAcquisition[] @relation("AssetAcquisitionFundingSource")
+  assetPaymentDestinations    AssetPayment[]     @relation("AssetPaymentDestination")
 
   @@unique([code])
   @@index([organizationId])
@@ -1153,21 +1154,23 @@ model Account {
 // with a reversing entry, never by mutating history; voiding only sets the three void* fields
 // below and never touches lines, so the audit trail is always complete either way.
 model JournalEntry {
-  id                     String             @id @default(cuid())
-  organizationId         String?
-  entryDate              DateTime           @db.Date
-  reference              String?
-  memo                   String
-  postedById             String
-  postedByName           String
-  voidedAt               DateTime?
-  voidedById             String?
-  voidReason             String?
-  createdAt              DateTime           @default(now())
-  lines                  JournalEntryLine[]
-  fixedAssetAcquisitions FixedAsset[]       @relation("FixedAssetAcquisition")
-  fixedAssetDisposals    FixedAsset[]       @relation("FixedAssetDisposal")
+  id                       String             @id @default(cuid())
+  organizationId           String?
+  entryDate                DateTime           @db.Date
+  reference                String?
+  memo                     String
+  postedById               String
+  postedByName             String
+  voidedAt                 DateTime?
+  voidedById               String?
+  voidReason               String?
+  createdAt                DateTime           @default(now())
+  lines                    JournalEntryLine[]
+  fixedAssetAcquisitions   FixedAsset[]       @relation("FixedAssetAcquisition")
+  fixedAssetDisposals      FixedAsset[]       @relation("FixedAssetDisposal")
   assetAcquisitionPostings AssetAcquisition[] @relation("AssetAcquisitionPosting")
+  assetSchedulePostings    AssetAllocation[]  @relation("AssetScheduleGeneration")
+  assetPaymentPostings     AssetPayment[]     @relation("AssetPaymentPosting")
 
   @@index([organizationId])
   @@index([entryDate])
@@ -1239,20 +1242,20 @@ enum AssetDocumentType {
 // a balanced ledger entry (debit "property held for sale", credit the funding source) and makes
 // the asset's units visible to members as available; REJECTED ends it.
 model AssetAcquisition {
-  id                  String                  @id @default(cuid())
+  id                  String                 @id @default(cuid())
   title               String
   category            AssetCategory
   description         String?
   location            String?
   specification       String? // plot size / building specs — free text
-  acquisitionCost     Decimal                 @db.Decimal(14, 2)
-  acquisitionExpenses Decimal                 @default(0) @db.Decimal(14, 2)
-  sellingPrice        Decimal                 @db.Decimal(14, 2)
-  totalUnits          Int                     @default(1)
+  acquisitionCost     Decimal                @db.Decimal(14, 2)
+  acquisitionExpenses Decimal                @default(0) @db.Decimal(14, 2)
+  sellingPrice        Decimal                @db.Decimal(14, 2)
+  totalUnits          Int                    @default(1)
   sellerName          String?
   sellerDetails       String?
   acquisitionDate     DateTime
-  status              AssetAcquisitionStatus  @default(DRAFT)
+  status              AssetAcquisitionStatus @default(DRAFT)
 
   fundingSourceAccountId    String?
   fundingSourceAccount      Account?      @relation("AssetAcquisitionFundingSource", fields: [fundingSourceAccountId], references: [id])
@@ -1326,19 +1329,24 @@ model AssetDocument {
 // Admin-editable policy knobs for the Asset Acquisition & Member Ownership module — a dedicated
 // singleton (same getSettings/getCachedSettings/30s-cache pattern as CooperativeSettings) rather
 // than bloating the main settings model, since this feature's config shape is module-specific
-// (consistent with LoanProduct already being a separate table for the same reason). Interest
-// rate, admin charges, late-penalty rate and grace period are deferred to Phase 3, where they're
-// first used by the instalment schedule.
+// (consistent with LoanProduct already being a separate table for the same reason). Phase 3's
+// payment-policy knobs (default interest rate, admin charge, late penalty, grace period, early-
+// repayment discount) are used by assetPayments.ts when a plan is generated/collected.
 model AssetPurchaseSettings {
-  id                   String   @id @default(cuid())
-  minMembershipMonths  Int      @default(6)
-  minSavingsBalance    Decimal  @default(0) @db.Decimal(14, 2)
-  blockIfLoanDefaulted Boolean  @default(true)
-  minDepositPercent    Decimal  @default(10) @db.Decimal(5, 2)
-  maxInstalmentMonths  Int      @default(60)
-  updatedById          String?
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  id                            String   @id @default(cuid())
+  minMembershipMonths           Int      @default(6)
+  minSavingsBalance             Decimal  @default(0) @db.Decimal(14, 2)
+  blockIfLoanDefaulted          Boolean  @default(true)
+  minDepositPercent             Decimal  @default(10) @db.Decimal(5, 2)
+  maxInstalmentMonths           Int      @default(60)
+  defaultInterestRatePercent    Decimal  @default(0) @db.Decimal(5, 2)
+  adminChargePercent            Decimal  @default(0) @db.Decimal(5, 2)
+  latePenaltyRatePercent        Decimal  @default(0) @db.Decimal(5, 2)
+  gracePeriodDays               Int      @default(0)
+  earlyRepaymentDiscountPercent Decimal  @default(0) @db.Decimal(5, 2)
+  updatedById                   String?
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
 }
 
 enum AssetApplicationStatus {
@@ -1357,11 +1365,11 @@ enum AssetApplicationStatus {
 // per unit by allocateAsset(); ALLOCATED is set once that happens, so an application's lifecycle
 // here is distinct from (and ends where) AssetAllocation's begins.
 model AssetApplication {
-  id      String           @id @default(cuid())
-  assetId String
-  asset   AssetAcquisition @relation(fields: [assetId], references: [id])
+  id       String           @id @default(cuid())
+  assetId  String
+  asset    AssetAcquisition @relation(fields: [assetId], references: [id])
   memberId String
-  member   Member          @relation(fields: [memberId], references: [id])
+  member   Member           @relation(fields: [memberId], references: [id])
 
   unitsRequested        Int      @default(1)
   proposedDepositAmount Decimal? @db.Decimal(14, 2)
@@ -1405,8 +1413,8 @@ model AssetAllocation {
   unitId        String
   unit          AssetUnit        @relation(fields: [unitId], references: [id])
 
-  sellingPrice Decimal                @db.Decimal(14, 2)
-  status       AssetAllocationStatus  @default(ACTIVE)
+  sellingPrice Decimal               @db.Decimal(14, 2)
+  status       AssetAllocationStatus @default(ACTIVE)
 
   allocatedById      String
   allocatedAt        DateTime  @default(now())
@@ -1415,10 +1423,36 @@ model AssetAllocation {
   cancellationReason String?
   notes              String?
 
+  // Phase 3 — set once generateInstalmentSchedule() runs; null until then. costBasis is the
+  // unit's share of the parent acquisition's cost, snapshotted at schedule-generation time (same
+  // "snapshot so a later change never reaches back into an already-generated plan" rule sellingPrice
+  // already follows). frequency/customIntervalDays/numberOfInstalments/scheduleStartDate are the
+  // config the schedule was generated from, kept for display; totalInterest/totalPayable/
+  // periodicInstalment/outstandingBalance are the resulting aggregates (outstandingBalance is the
+  // one field every payment actually moves, same meaning as Loan/ProductSale's own field).
+  costBasis              Decimal?               @db.Decimal(14, 2)
+  depositAmount          Decimal?               @db.Decimal(14, 2)
+  adminChargeAmount      Decimal?               @db.Decimal(14, 2)
+  interestRate           Decimal?               @db.Decimal(5, 2)
+  frequency              AssetPaymentFrequency?
+  customIntervalDays     Int?
+  numberOfInstalments    Int?
+  scheduleStartDate      DateTime?
+  totalInterest          Decimal?               @db.Decimal(14, 2)
+  totalPayable           Decimal?               @db.Decimal(14, 2)
+  periodicInstalment     Decimal?               @db.Decimal(14, 2)
+  outstandingBalance     Decimal?               @db.Decimal(14, 2)
+  scheduleJournalEntryId String?
+  scheduleJournalEntry   JournalEntry?          @relation("AssetScheduleGeneration", fields: [scheduleJournalEntryId], references: [id])
+  scheduleGeneratedById  String?
+  scheduleGeneratedAt    DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  owners AssetAllocationOwner[]
+  owners      AssetAllocationOwner[]
+  instalments AssetInstalment[]
+  payments    AssetPayment[]
 
   @@index([applicationId])
   @@index([unitId])
@@ -1441,6 +1475,95 @@ model AssetAllocationOwner {
 
   @@unique([allocationId, memberId])
   @@index([memberId])
+}
+
+enum AssetPaymentFrequency {
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  QUARTERLY
+  CUSTOM
+}
+
+enum AssetInstalmentKind {
+  ADMIN_CHARGE
+  DEPOSIT
+  INSTALMENT
+}
+
+enum AssetInstalmentStatus {
+  PENDING
+  PARTIALLY_PAID
+  PAID
+}
+
+// One row per scheduled period of an AssetAllocation's payment plan — persisted rather than
+// recomputed on the fly (unlike Loan/ProductSale) because weekly/biweekly/custom cadences can't
+// be derived formulaically from a fixed calendar rule. Created all at once by
+// generateInstalmentSchedule(); amountPaid/status are updated as recordAssetPayment() walks them
+// in dueDate order.
+model AssetInstalment {
+  id            String                @id @default(cuid())
+  allocationId  String
+  allocation    AssetAllocation       @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  periodIndex   Int
+  kind          AssetInstalmentKind   @default(INSTALMENT)
+  dueDate       DateTime
+  principalDue  Decimal               @db.Decimal(14, 2)
+  interestDue   Decimal               @db.Decimal(14, 2)
+  amountDue     Decimal               @db.Decimal(14, 2)
+  amountPaid    Decimal               @default(0) @db.Decimal(14, 2)
+  /**
+   * Late penalty already folded into amountDue for this row, if any — tracked separately so a
+   * second late payment against the same row is never charged the penalty twice.
+   */
+  penaltyAmount Decimal               @default(0) @db.Decimal(14, 2)
+  status        AssetInstalmentStatus @default(PENDING)
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  @@unique([allocationId, periodIndex])
+  @@index([allocationId])
+  @@index([dueDate])
+  @@index([status])
+}
+
+enum AssetPaymentChannel {
+  CASH
+  BANK_TRANSFER
+  CHEQUE
+  OTHER
+}
+
+// A payment collected against an AssetAllocation's instalment plan — reference is unique (where
+// given) so the same bank-transfer reference can never be recorded twice. Posts a two-line journal
+// entry (debit the destination account, credit the instalment receivable) since every other credit
+// (cost removal, gain, interest income, admin charge) was already recognized upfront when the
+// schedule was generated — see assetPayments.ts's generateInstalmentSchedule.
+model AssetPayment {
+  id                   String              @id @default(cuid())
+  allocationId         String
+  allocation           AssetAllocation     @relation(fields: [allocationId], references: [id])
+  amount               Decimal             @db.Decimal(14, 2)
+  principal            Decimal             @db.Decimal(14, 2)
+  interest             Decimal             @db.Decimal(14, 2)
+  /**
+   * Interest waived via AssetPurchaseSettings.earlyRepaymentDiscountPercent, when this payment
+   * fully settles the plan ahead of schedule — 0 for an ordinary instalment payment.
+   */
+  discountApplied      Decimal             @default(0) @db.Decimal(14, 2)
+  paidOn               DateTime
+  channel              AssetPaymentChannel
+  reference            String?             @unique
+  destinationAccountId String
+  destinationAccount   Account             @relation("AssetPaymentDestination", fields: [destinationAccountId], references: [id])
+  journalEntryId       String?
+  journalEntry         JournalEntry?       @relation("AssetPaymentPosting", fields: [journalEntryId], references: [id])
+  balanceAfter         Decimal             @db.Decimal(14, 2)
+  recordedById         String
+  createdAt            DateTime            @default(now())
+
+  @@index([allocationId])
 }
 
 enum NotificationChannel {
