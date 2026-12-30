@@ -23,6 +23,7 @@ export async function logAudit(
       entityId: entry.entityId,
       before: (entry.before ?? undefined) as Prisma.InputJsonValue | undefined,
       after: (entry.after ?? undefined) as Prisma.InputJsonValue | undefined,
+      ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
     },
   });
 }
@@ -30,7 +31,11 @@ export async function logAudit(
 export async function listAuditLog(ctx: Ctx, opts: { entityType?: string; entityId?: string; take?: number } = {}) {
   if (!can(ctx.role, "audit.view")) throw new ForbiddenError("audit.view");
   return db.auditLog.findMany({
-    where: { entityType: opts.entityType, entityId: opts.entityId },
+    where: {
+      entityType: opts.entityType,
+      entityId: opts.entityId,
+      ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
+    },
     orderBy: { createdAt: "desc" },
     take: opts.take ?? 100,
   });

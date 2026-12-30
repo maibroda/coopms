@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
 import { checkRateLimit, resetRateLimit } from "@/lib/rateLimit";
+import { getDefaultOrganizationId } from "./organizations";
 import type { Role } from "@/lib/auth/permissions";
 
 const LOGIN_MAX_ATTEMPTS = 8;
@@ -26,6 +27,7 @@ export async function authenticate(email: string, password: string) {
 
 export async function createUser(input: { email: string; password: string; name: string; role: Role; memberId?: string | null }) {
   const passwordHash = await bcrypt.hash(input.password, 10);
+  const organizationId = await getDefaultOrganizationId();
   return db.user.create({
     data: {
       email: input.email.trim().toLowerCase(),
@@ -33,6 +35,7 @@ export async function createUser(input: { email: string; password: string; name:
       name: input.name,
       role: input.role,
       memberId: input.memberId || null,
+      organizationId,
     },
   });
 }

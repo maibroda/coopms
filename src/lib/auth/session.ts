@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { SignJWT, jwtVerify } from "jose";
 import { can, ForbiddenError, type Permission, type Role } from "./permissions";
 import type { Ctx } from "./context";
+import { enterOrganizationContext } from "./orgContext";
 
 const COOKIE = "coopms_session";
 const MAX_AGE = 60 * 60 * 10; // 10 hours
@@ -47,6 +48,8 @@ export async function getSession(): Promise<Ctx | null> {
       name: String(payload.name),
       email: String(payload.email),
       memberId: (payload.memberId as string) ?? null,
+      organizationId: (payload.organizationId as string) ?? null,
+      isSuperuser: Boolean(payload.isSuperuser),
     };
   } catch {
     return null;
@@ -58,6 +61,7 @@ export async function requirePage(permission?: Permission): Promise<Ctx> {
   const ctx = await getSession();
   if (!ctx) redirect("/login");
   if (permission && !can(ctx.role, permission)) redirect("/forbidden");
+  enterOrganizationContext(ctx.organizationId);
   return ctx;
 }
 
@@ -66,5 +70,6 @@ export async function requireAction(permission?: Permission): Promise<Ctx> {
   const ctx = await getSession();
   if (!ctx) throw new ForbiddenError("signed-in");
   if (permission && !can(ctx.role, permission)) throw new ForbiddenError(permission);
+  enterOrganizationContext(ctx.organizationId);
   return ctx;
 }
