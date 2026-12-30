@@ -904,6 +904,7 @@ enum NotificationCategory {
   COMPLAINT_NOTE_ADDED
   COMPLAINT_ESCALATED
   COMPLAINT_RESOLVED
+  ASSET_INSTALMENT_OVERDUE
 }
 
 // In-app only (no email/SMS provider is configured) — a bell/inbox in the UI the user already
@@ -1132,18 +1133,19 @@ enum AccountType {
 // disposal, which posts here automatically as a parallel, additive audit record. Either way, the
 // four live-computed statements never read from here, so nothing posted here can double-count.
 model Account {
-  id                          String             @id @default(cuid())
+  id                          String              @id @default(cuid())
   organizationId              String?
   code                        String
   name                        String
   type                        AccountType
-  isActive                    Boolean            @default(true)
-  createdAt                   DateTime           @default(now())
-  updatedAt                   DateTime           @updatedAt
+  isActive                    Boolean             @default(true)
+  createdAt                   DateTime            @default(now())
+  updatedAt                   DateTime            @updatedAt
   lines                       JournalEntryLine[]
-  fundingForAssets            FixedAsset[]       @relation("FixedAssetFundingSource")
-  fundingForAssetAcquisitions AssetAcquisition[] @relation("AssetAcquisitionFundingSource")
-  assetPaymentDestinations    AssetPayment[]     @relation("AssetPaymentDestination")
+  fundingForAssets            FixedAsset[]        @relation("FixedAssetFundingSource")
+  fundingForAssetAcquisitions AssetAcquisition[]  @relation("AssetAcquisitionFundingSource")
+  assetPaymentDestinations    AssetPayment[]      @relation("AssetPaymentDestination")
+  assetCancellationRefunds    AssetCancellation[] @relation("AssetCancellationRefundAccount")
 
   @@unique([code])
   @@index([organizationId])
@@ -1154,23 +1156,24 @@ model Account {
 // with a reversing entry, never by mutating history; voiding only sets the three void* fields
 // below and never touches lines, so the audit trail is always complete either way.
 model JournalEntry {
-  id                       String             @id @default(cuid())
-  organizationId           String?
-  entryDate                DateTime           @db.Date
-  reference                String?
-  memo                     String
-  postedById               String
-  postedByName             String
-  voidedAt                 DateTime?
-  voidedById               String?
-  voidReason               String?
-  createdAt                DateTime           @default(now())
-  lines                    JournalEntryLine[]
-  fixedAssetAcquisitions   FixedAsset[]       @relation("FixedAssetAcquisition")
-  fixedAssetDisposals      FixedAsset[]       @relation("FixedAssetDisposal")
-  assetAcquisitionPostings AssetAcquisition[] @relation("AssetAcquisitionPosting")
-  assetSchedulePostings    AssetAllocation[]  @relation("AssetScheduleGeneration")
-  assetPaymentPostings     AssetPayment[]     @relation("AssetPaymentPosting")
+  id                        String              @id @default(cuid())
+  organizationId            String?
+  entryDate                 DateTime            @db.Date
+  reference                 String?
+  memo                      String
+  postedById                String
+  postedByName              String
+  voidedAt                  DateTime?
+  voidedById                String?
+  voidReason                String?
+  createdAt                 DateTime            @default(now())
+  lines                     JournalEntryLine[]
+  fixedAssetAcquisitions    FixedAsset[]        @relation("FixedAssetAcquisition")
+  fixedAssetDisposals       FixedAsset[]        @relation("FixedAssetDisposal")
+  assetAcquisitionPostings  AssetAcquisition[]  @relation("AssetAcquisitionPosting")
+  assetSchedulePostings     AssetAllocation[]   @relation("AssetScheduleGeneration")
+  assetPaymentPostings      AssetPayment[]      @relation("AssetPaymentPosting")
+  assetCancellationPostings AssetCancellation[] @relation("AssetCancellationRefundPosting")
 
   @@index([organizationId])
   @@index([entryDate])
@@ -1344,6 +1347,9 @@ model AssetPurchaseSettings {
   latePenaltyRatePercent        Decimal  @default(0) @db.Decimal(5, 2)
   gracePeriodDays               Int      @default(0)
   earlyRepaymentDiscountPercent Decimal  @default(0) @db.Decimal(5, 2)
+  // Phase 4 — default % of cash collected so far that a cancellation proposal suggests retaining
+  // as a forfeit; the approver can always adjust the actual split at approval time.
+  cancellationChargePercent     Decimal  @default(0) @db.Decimal(5, 2)
   updatedById                   String?
   createdAt                     DateTime @default(now())
   updatedAt                     DateTime @updatedAt
@@ -1396,6 +1402,7 @@ model AssetApplication {
 
 enum AssetAllocationStatus {
   ACTIVE
+  COMPLETED
   CANCELLED
 }
 
@@ -1446,13 +1453,17 @@ model AssetAllocation {
   scheduleJournalEntry   JournalEntry?          @relation("AssetScheduleGeneration", fields: [scheduleJournalEntryId], references: [id])
   scheduleGeneratedById  String?
   scheduleGeneratedAt    DateTime?
+  // Phase 4 — last time the overdue-arrears sweep notified staff about this allocation; null until
+  // the first notification. Lets the sweep re-remind weekly instead of every single day it runs.
+  lastArrearsNotifiedAt  DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  owners      AssetAllocationOwner[]
-  instalments AssetInstalment[]
-  payments    AssetPayment[]
+  owners        AssetAllocationOwner[]
+  instalments   AssetInstalment[]
+  payments      AssetPayment[]
+  cancellations AssetCancellation[]
 
   @@index([applicationId])
   @@index([unitId])
@@ -1495,6 +1506,9 @@ enum AssetInstalmentStatus {
   PENDING
   PARTIALLY_PAID
   PAID
+  // Phase 4 — replaced by a fresh row from restructureAssetAllocation(); kept (never deleted) as
+  // history of the superseded plan rather than reused for a row that's simply unpaid.
+  SUPERSEDED
 }
 
 // One row per scheduled period of an AssetAllocation's payment plan — persisted rather than
@@ -1564,6 +1578,52 @@ model AssetPayment {
   createdAt            DateTime            @default(now())
 
   @@index([allocationId])
+}
+
+enum AssetCancellationStatus {
+  PROPOSED
+  APPROVED
+  REJECTED
+}
+
+// A proposal to cancel an allocation that already has a payment plan — staff compute the
+// figures here, but money only moves once an approver (separation of duties, like every other
+// maker-checker flow in this app) confirms or adjusts the refund/forfeit split. Never auto-
+// forfeits off a system-computed overdue status: this is always a deliberate staff action.
+// Approving voids the original schedule-generation entry (reversing cost basis/gain/interest/
+// admin charge in full — the unit goes back to "held for sale" exactly as if the sale never
+// happened) and posts one further entry disposing of whatever cash was actually collected,
+// split between a refund (money leaving) and a forfeited cancellation fee (new income).
+model AssetCancellation {
+  id           String                  @id @default(cuid())
+  allocationId String
+  allocation   AssetAllocation         @relation(fields: [allocationId], references: [id])
+  status       AssetCancellationStatus @default(PROPOSED)
+  reason       String
+
+  totalPaidAtProposal          Decimal @db.Decimal(14, 2)
+  outstandingBalanceAtProposal Decimal @db.Decimal(14, 2)
+  proposedForfeitAmount        Decimal @db.Decimal(14, 2)
+  proposedRefundAmount         Decimal @db.Decimal(14, 2)
+
+  requestedById String
+  requestedAt   DateTime @default(now())
+
+  decidedById          String?
+  decidedAt            DateTime?
+  decisionReason       String?
+  finalForfeitAmount   Decimal?      @db.Decimal(14, 2)
+  finalRefundAmount    Decimal?      @db.Decimal(14, 2)
+  refundAccountId      String?
+  refundAccount        Account?      @relation("AssetCancellationRefundAccount", fields: [refundAccountId], references: [id])
+  refundJournalEntryId String?
+  refundJournalEntry   JournalEntry? @relation("AssetCancellationRefundPosting", fields: [refundJournalEntryId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([allocationId])
+  @@index([status])
 }
 
 enum NotificationChannel {

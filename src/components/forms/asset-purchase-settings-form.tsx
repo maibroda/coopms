@@ -16,6 +16,7 @@ export function AssetPurchaseSettingsForm({ settings }: { settings: AssetPurchas
   const [latePenaltyRatePercent, setLatePenaltyRatePercent] = useState(String(settings.latePenaltyRatePercent));
   const [gracePeriodDays, setGracePeriodDays] = useState(String(settings.gracePeriodDays));
   const [earlyRepaymentDiscountPercent, setEarlyRepaymentDiscountPercent] = useState(String(settings.earlyRepaymentDiscountPercent));
+  const [cancellationChargePercent, setCancellationChargePercent] = useState(String(settings.cancellationChargePercent));
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -36,6 +37,7 @@ export function AssetPurchaseSettingsForm({ settings }: { settings: AssetPurchas
         latePenaltyRatePercent,
         gracePeriodDays,
         earlyRepaymentDiscountPercent,
+        cancellationChargePercent,
       });
       if (!r.ok) return setError(r.error ?? "Something went wrong.");
       setSuccess(r.message ?? "Saved.");
@@ -87,6 +89,18 @@ export function AssetPurchaseSettingsForm({ settings }: { settings: AssetPurchas
             step="0.01"
             value={earlyRepaymentDiscountPercent}
             onChange={(e) => setEarlyRepaymentDiscountPercent(e.target.value)}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="cancellationChargePercent">Default cancellation charge (% of cash collected)</Label>
+          <Input
+            id="cancellationChargePercent"
+            type="number"
+            min="0"
+            max="100"
+            step="0.01"
+            value={cancellationChargePercent}
+            onChange={(e) => setCancellationChargePercent(e.target.value)}
           />
         </div>
       </div>

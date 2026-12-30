@@ -87,6 +87,7 @@ describe("Asset applications and allocations — eligibility, review, joint owne
       latePenaltyRatePercent: 0,
       gracePeriodDays: 0,
       earlyRepaymentDiscountPercent: 0,
+      cancellationChargePercent: 0,
     });
 
     bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
