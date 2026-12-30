@@ -43,10 +43,12 @@ const DEFAULT_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
   { code: "5090", name: "Other expense", type: "EXPENSE" },
 ];
 
+/** skipDuplicates (not a count-then-createMany check) so this is safe to call concurrently —
+ * several test workers (or requests) calling this against an empty table at the same moment must
+ * not race: without it, two callers can both see count === 0 and both attempt the same inserts,
+ * and whichever loses hits a unique-constraint error on `code` instead of a clean no-op. */
 async function ensureDefaultAccounts() {
-  const count = await db.account.count();
-  if (count > 0) return;
-  await db.account.createMany({ data: DEFAULT_ACCOUNTS });
+  await db.account.createMany({ data: DEFAULT_ACCOUNTS, skipDuplicates: true });
 }
 
 // Account codes the fixed-asset register posts to (acquisition, disposal, annual depreciation) —
