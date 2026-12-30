@@ -93,3 +93,20 @@ export async function setDividendDistributionMethodAction(method: DividendDistri
     ["/settings/organization", "/dividends"],
   );
 }
+
+export async function updateAssetPurchaseSettingsAction(v: V) {
+  return act(
+    "settings.manage",
+    async (ctx) => {
+      await svc.updateAssetPurchaseSettings(ctx, {
+        minMembershipMonths: Number(v.minMembershipMonths),
+        minSavingsBalance: Number(v.minSavingsBalance),
+        blockIfLoanDefaulted: v.blockIfLoanDefaulted === "true" || v.blockIfLoanDefaulted === "on",
+        minDepositPercent: Number(v.minDepositPercent),
+        maxInstalmentMonths: Number(v.maxInstalmentMonths),
+      });
+      return { message: "Asset purchase policy updated." };
+    },
+    ["/settings/organization", "/asset-applications", "/me/asset-purchase"],
+  );
+}

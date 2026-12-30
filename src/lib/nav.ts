@@ -49,6 +49,8 @@ export const NAV: NavItem[] = [
     children: [
       { href: "/asset-acquisitions", label: "Asset Register", perm: "assetAcquisition.view", icon: "Building2" },
       { href: "/asset-acquisitions/new", label: "Asset Acquisition", perm: "assetAcquisition.manage", icon: "Building2" },
+      { href: "/asset-applications", label: "Applications", perm: "assetAcquisition.view", icon: "Building2" },
+      { href: "/asset-allocations", label: "Allocations", perm: "assetAcquisition.view", icon: "Building2" },
     ],
   },
   { href: "/complaints", label: "Complaints", perm: "complaint.view", icon: "MessageCircle" },
@@ -61,5 +63,6 @@ export const NAV: NavItem[] = [
 
 export const SELF_NAV: NavItem[] = [
   { href: "/me", label: "My Statement", perm: "self.view", icon: "FileText" },
+  { href: "/me/asset-purchase", label: "Asset Purchase", perm: "self.request", icon: "Building2" },
   { href: "/me/complaints", label: "Complaints", perm: "self.request", icon: "MessageCircle" },
 ];

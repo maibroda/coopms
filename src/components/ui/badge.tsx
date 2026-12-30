@@ -41,6 +41,10 @@ const STATUS_TONE: Record<string, Tone> = {
   SENT: "green",
   SKIPPED: "gray",
   FAILED: "red",
+  SUBMITTED: "amber",
+  UNDER_REVIEW: "violet",
+  WAITLISTED: "amber",
+  ALLOCATED: "green",
 };
 
 export function Badge({

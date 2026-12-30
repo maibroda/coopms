@@ -3,10 +3,12 @@ import { listPendingLoans } from "@/lib/services/loans";
 import { listPendingSales } from "@/lib/services/sales";
 import { listPendingPaymentClaims } from "@/lib/services/paymentClaims";
 import { listPendingAcquisitions } from "@/lib/services/assetAcquisitions";
+import { listPendingApplications } from "@/lib/services/assetApplications";
 import { approveLoanAction, rejectLoanAction } from "@/app/actions/loans";
 import { approveSaleAction, rejectSaleAction } from "@/app/actions/sales";
 import { confirmPaymentClaimAction, rejectPaymentClaimAction } from "@/app/actions/paymentClaims";
 import { approveAssetAcquisitionAction, rejectAssetAcquisitionAction } from "@/app/actions/assetAcquisitions";
+import { approveAssetApplicationAction, rejectAssetApplicationAction } from "@/app/actions/assetApplications";
 import { naira } from "@/lib/money";
 import { periodName, fmtDate } from "@/lib/dates";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,11 +18,12 @@ import { ApproveRejectButtons } from "@/components/forms/approve-reject-buttons"
 
 export default async function ApprovalsPage() {
   const ctx = await requirePage("approvals.manage");
-  const [loans, sales, claims, acquisitions] = await Promise.all([
+  const [loans, sales, claims, acquisitions, applications] = await Promise.all([
     listPendingLoans(ctx),
     listPendingSales(ctx),
     listPendingPaymentClaims(ctx),
     listPendingAcquisitions(ctx),
+    listPendingApplications(ctx),
   ]);
 
   return (
@@ -202,6 +205,51 @@ export default async function ApprovalsPage() {
               </TR>
             ))}
             {acquisitions.length === 0 && (
+              <TR>
+                <TD colSpan={4} className="py-6 text-center text-muted-foreground">
+                  Nothing pending.
+                </TD>
+              </TR>
+            )}
+          </TBody>
+        </Table>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Pending asset applications ({applications.length})</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            Waitlisting, or a full eligibility review, is available from the application&apos;s own page.
+          </p>
+        </CardHeader>
+        <Table>
+          <THead>
+            <TR>
+              <TH>Member</TH>
+              <TH>Asset</TH>
+              <TH>Units</TH>
+              <TH>Actions</TH>
+            </TR>
+          </THead>
+          <TBody>
+            {applications.map((a) => (
+              <TR key={a.id}>
+                <TD>{a.member.fullName}</TD>
+                <TD>
+                  <a href={`/asset-applications/${a.id}`} className="text-primary underline">
+                    {a.asset.title}
+                  </a>
+                </TD>
+                <TD>{a.unitsRequested}</TD>
+                <TD>
+                  <ApproveRejectButtons
+                    onApprove={() => approveAssetApplicationAction(a.id)}
+                    onReject={(reason) => rejectAssetApplicationAction(a.id, reason)}
+                  />
+                </TD>
+              </TR>
+            ))}
+            {applications.length === 0 && (
               <TR>
                 <TD colSpan={4} className="py-6 text-center text-muted-foreground">
                   Nothing pending.

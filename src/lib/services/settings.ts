@@ -289,3 +289,65 @@ export async function setLoanProductActive(ctx: Ctx, id: string, isActive: boole
   await logAudit(ctx, { action: isActive ? "LOAN_PRODUCT_ACTIVATED" : "LOAN_PRODUCT_DEACTIVATED", entityType: "LoanProduct", entityId: id, after: product });
   return product;
 }
+
+export interface AssetPurchaseSettingsValue {
+  id: string;
+  minMembershipMonths: number;
+  minSavingsBalance: number;
+  blockIfLoanDefaulted: boolean;
+  minDepositPercent: number;
+  maxInstalmentMonths: number;
+}
+
+/** Same "one row, created with defaults on first read" singleton pattern as CooperativeSettings
+ * above, kept as its own table since this feature's config shape (eligibility + payment-policy
+ * knobs) is module-specific — consistent with LoanProduct already being separate. */
+export async function getAssetPurchaseSettings(): Promise<AssetPurchaseSettingsValue> {
+  const existing = await db.assetPurchaseSettings.findFirst();
+  const row = existing ?? (await db.assetPurchaseSettings.create({ data: {} }));
+  return {
+    id: row.id,
+    minMembershipMonths: row.minMembershipMonths,
+    minSavingsBalance: num(row.minSavingsBalance),
+    blockIfLoanDefaulted: row.blockIfLoanDefaulted,
+    minDepositPercent: num(row.minDepositPercent),
+    maxInstalmentMonths: row.maxInstalmentMonths,
+  };
+}
+
+let cachedAssetPurchaseSettings: { value: AssetPurchaseSettingsValue; at: number } | null = null;
+
+export async function getCachedAssetPurchaseSettings(): Promise<AssetPurchaseSettingsValue> {
+  if (cachedAssetPurchaseSettings && Date.now() - cachedAssetPurchaseSettings.at < CACHE_MS) return cachedAssetPurchaseSettings.value;
+  const value = await getAssetPurchaseSettings();
+  cachedAssetPurchaseSettings = { value, at: Date.now() };
+  return value;
+}
+
+export async function updateAssetPurchaseSettings(
+  ctx: Ctx,
+  input: { minMembershipMonths: number; minSavingsBalance: number; blockIfLoanDefaulted: boolean; minDepositPercent: number; maxInstalmentMonths: number },
+) {
+  requireSettingsManage(ctx);
+  if (input.minMembershipMonths < 0) throw new Error("Minimum membership duration cannot be negative.");
+  if (input.minSavingsBalance < 0) throw new Error("Minimum savings balance cannot be negative.");
+  if (input.minDepositPercent < 0 || input.minDepositPercent > 100) throw new Error("Minimum deposit percentage must be between 0 and 100.");
+  if (input.maxInstalmentMonths <= 0) throw new Error("Maximum instalment duration must be at least 1 month.");
+
+  const before = await getAssetPurchaseSettings();
+  const row = await db.assetPurchaseSettings.upsert({
+    where: { id: before.id },
+    create: { ...input, updatedById: ctx.userId },
+    update: { ...input, updatedById: ctx.userId },
+  });
+  cachedAssetPurchaseSettings = null;
+
+  await logAudit(ctx, {
+    action: "ASSET_PURCHASE_SETTINGS_UPDATED",
+    entityType: "AssetPurchaseSettings",
+    entityId: row.id,
+    before,
+    after: input,
+  });
+  return row;
+}

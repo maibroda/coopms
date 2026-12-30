@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requirePage } from "@/lib/auth/session";
-import { getSettings, listLoanProducts } from "@/lib/services/settings";
+import { getSettings, listLoanProducts, getAssetPurchaseSettings } from "@/lib/services/settings";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -9,10 +9,11 @@ import { AddLoanProductForm, ToggleLoanProductButton } from "@/components/forms/
 import { ProductSalesToggle } from "@/components/forms/product-sales-toggle";
 import { AppropriationRatesForm } from "@/components/forms/appropriation-rates-form";
 import { DividendDistributionMethodToggle } from "@/components/forms/dividend-distribution-method-toggle";
+import { AssetPurchaseSettingsForm } from "@/components/forms/asset-purchase-settings-form";
 
 export default async function OrganizationSettingsPage() {
   await requirePage("settings.manage");
-  const [settings, products] = await Promise.all([getSettings(), listLoanProducts(false)]);
+  const [settings, products, assetPurchaseSettings] = await Promise.all([getSettings(), listLoanProducts(false), getAssetPurchaseSettings()]);
 
   return (
     <div className="space-y-6">
@@ -121,6 +122,23 @@ export default async function OrganizationSettingsPage() {
               )}
             </TBody>
           </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Asset purchase policy</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            Eligibility and payment-policy knobs for the{" "}
+            <Link href="/asset-acquisitions" className="underline">
+              Asset Acquisition &amp; Ownership
+            </Link>{" "}
+            module. Interest rate, admin charges, late penalty and grace period are configured where the
+            instalment schedule is generated.
+          </p>
+        </CardHeader>
+        <CardContent className="p-4">
+          <AssetPurchaseSettingsForm settings={assetPurchaseSettings} />
         </CardContent>
       </Card>
     </div>
