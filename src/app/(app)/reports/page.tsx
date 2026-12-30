@@ -96,6 +96,14 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               </CardContent>
             </Card>
           </Link>
+          <Link href="/reports/asset-acquisitions">
+            <Card className="h-full transition-colors hover:border-primary/40 hover:bg-accent/40">
+              <CardContent className="p-4">
+                <p className="font-medium">Asset Acquisition &amp; Ownership</p>
+                <p className="text-xs text-muted-foreground">Summary, member purchases, collections, allocations, arrears, financial.</p>
+              </CardContent>
+            </Card>
+          </Link>
         </div>
       </div>
 

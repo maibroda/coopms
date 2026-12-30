@@ -65,11 +65,19 @@ export async function getOwnershipRecord(ctx: Ctx, allocationId: string) {
   requireView(ctx);
   const existing = await db.assetOwnershipRecord.findUnique({ where: { allocationId } });
   if (existing) return existing;
-  return db.$transaction(async (tx) => {
-    await createOwnershipRecord(tx, allocationId);
-    await syncOwnershipStage(tx, allocationId);
-    return tx.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
-  });
+  try {
+    return await db.$transaction(async (tx) => {
+      await createOwnershipRecord(tx, allocationId);
+      await syncOwnershipStage(tx, allocationId);
+      return tx.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+    });
+  } catch {
+    // Two requests can both pass the findUnique check above for the same never-before-viewed
+    // allocation; the loser's create hits AssetOwnershipRecord's unique allocationId constraint
+    // instead of failing cleanly. Rather than surface that raw error, fall back to the record the
+    // winner just created.
+    return db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+  }
 }
 
 /** Staff begin gathering legal paperwork for a unit that's been paid off in full — refused if the

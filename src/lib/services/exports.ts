@@ -36,6 +36,15 @@ import { listComplaints } from "./complaints";
 import { listNotificationDeliveries } from "./notifications";
 import { listPaymentClaims } from "./paymentClaims";
 import { listAssets } from "./assetAcquisitions";
+import { getAssetArrears } from "./assetPayments";
+import {
+  getAssetSummaryReport,
+  getMemberAssetPurchaseReport,
+  getInstalmentCollectionReport,
+  getAssetAllocationReport,
+  getAssetFinancialReport,
+  type AssetReportPeriod,
+} from "./assetReports";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -149,6 +158,187 @@ export async function exportSalesXlsx(ctx: Ctx): Promise<Buffer> {
       status: s.status,
     });
   }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportAssetSummaryReportXlsx(ctx: Ctx, period: AssetReportPeriod & { category?: string; status?: string }): Promise<Buffer> {
+  const report = await getAssetSummaryReport(ctx, { ...period, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Asset Summary");
+  ws.columns = [
+    { header: "Title", key: "title", width: 28 },
+    { header: "Category", key: "category", width: 20 },
+    { header: "Status", key: "status", width: 16 },
+    { header: "Acquisition Date", key: "date", width: 16 },
+    { header: "Acquisition Cost", key: "cost", width: 16 },
+    { header: "Selling Price", key: "sellingPrice", width: 16 },
+    { header: "Total Units", key: "units", width: 12 },
+    { header: "Units Allocated", key: "allocated", width: 14 },
+    { header: "Units Available", key: "available", width: 14 },
+    { header: "Total Collected", key: "collected", width: 16 },
+    { header: "Total Outstanding", key: "outstanding", width: 16 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({
+      title: r.title,
+      category: r.category,
+      status: r.status,
+      date: r.acquisitionDate.toISOString().slice(0, 10),
+      cost: r.acquisitionCost,
+      sellingPrice: r.sellingPrice,
+      units: r.totalUnits,
+      allocated: r.unitsAllocated,
+      available: r.unitsAvailable,
+      collected: r.totalCollected,
+      outstanding: r.totalOutstanding,
+    });
+  }
+  ws.addRow({});
+  ws.addRow({ title: "Total", cost: report.totals.acquisitionCost, sellingPrice: report.totals.sellingPrice, collected: report.totals.totalCollected, outstanding: report.totals.totalOutstanding });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportMemberAssetPurchaseReportXlsx(ctx: Ctx, period: AssetReportPeriod & { memberId?: string }): Promise<Buffer> {
+  const report = await getMemberAssetPurchaseReport(ctx, { ...period, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Member Asset Purchases");
+  ws.columns = [
+    { header: "Membership No", key: "no", width: 16 },
+    { header: "Member", key: "name", width: 26 },
+    { header: "Units Held", key: "units", width: 12 },
+    { header: "Total Committed", key: "committed", width: 16 },
+    { header: "Total Paid", key: "paid", width: 16 },
+    { header: "Total Outstanding", key: "outstanding", width: 16 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({
+      no: r.membershipNumber,
+      name: r.memberName,
+      units: r.unitsHeld,
+      committed: r.totalCommitted,
+      paid: r.totalPaid,
+      outstanding: r.totalOutstanding,
+    });
+  }
+  ws.addRow({});
+  ws.addRow({ name: "Total", committed: report.totals.totalCommitted, paid: report.totals.totalPaid, outstanding: report.totals.totalOutstanding });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportInstalmentCollectionReportXlsx(ctx: Ctx, period: AssetReportPeriod & { memberId?: string }): Promise<Buffer> {
+  const report = await getInstalmentCollectionReport(ctx, { ...period, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Instalment Collection");
+  ws.columns = [
+    { header: "Date Paid", key: "date", width: 14 },
+    { header: "Asset", key: "asset", width: 26 },
+    { header: "Unit", key: "unit", width: 14 },
+    { header: "Owner(s)", key: "owners", width: 26 },
+    { header: "Amount", key: "amount", width: 14 },
+    { header: "Principal", key: "principal", width: 14 },
+    { header: "Interest", key: "interest", width: 14 },
+    { header: "Channel", key: "channel", width: 14 },
+    { header: "Destination Account", key: "destination", width: 22 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({
+      date: r.paidOn.toISOString().slice(0, 10),
+      asset: r.assetTitle,
+      unit: r.unitLabel,
+      owners: r.ownerNames.join(", "),
+      amount: r.amount,
+      principal: r.principal,
+      interest: r.interest,
+      channel: r.channel,
+      destination: r.destinationAccountName,
+    });
+  }
+  ws.addRow({});
+  ws.addRow({ asset: "Total", amount: report.totals.amount, principal: report.totals.principal, interest: report.totals.interest });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportAssetAllocationReportXlsx(ctx: Ctx, period: AssetReportPeriod & { memberId?: string; status?: string }): Promise<Buffer> {
+  const report = await getAssetAllocationReport(ctx, { ...period, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Asset Allocations");
+  ws.columns = [
+    { header: "Asset", key: "asset", width: 26 },
+    { header: "Unit", key: "unit", width: 14 },
+    { header: "Owner(s)", key: "owners", width: 26 },
+    { header: "Allocated", key: "date", width: 14 },
+    { header: "Status", key: "status", width: 14 },
+    { header: "Selling Price", key: "sellingPrice", width: 16 },
+    { header: "Total Payable", key: "payable", width: 16 },
+    { header: "Outstanding", key: "outstanding", width: 16 },
+  ];
+  for (const r of report.items) {
+    ws.addRow({
+      asset: r.assetTitle,
+      unit: r.unitLabel,
+      owners: r.ownerNames.join(", "),
+      date: r.allocatedAt.toISOString().slice(0, 10),
+      status: r.status,
+      sellingPrice: r.sellingPrice,
+      payable: r.totalPayable ?? "",
+      outstanding: r.outstandingBalance ?? "",
+    });
+  }
+  ws.addRow({});
+  ws.addRow({ asset: "Total", sellingPrice: report.totals.sellingPrice, payable: report.totals.totalPayable, outstanding: report.totals.outstandingBalance });
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportAssetArrearsReportXlsx(ctx: Ctx): Promise<Buffer> {
+  const rows = await getAssetArrears(ctx);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Asset Default & Arrears");
+  ws.columns = [
+    { header: "Asset", key: "asset", width: 26 },
+    { header: "Unit", key: "unit", width: 14 },
+    { header: "Owner(s)", key: "owners", width: 26 },
+    { header: "Oldest Overdue Due Date", key: "due", width: 20 },
+    { header: "Days Overdue", key: "days", width: 14 },
+    { header: "Overdue Amount", key: "overdue", width: 16 },
+    { header: "Outstanding Balance", key: "outstanding", width: 18 },
+  ];
+  for (const r of rows) {
+    ws.addRow({
+      asset: r.assetTitle,
+      unit: r.unitLabel,
+      owners: r.ownerNames.join(", "),
+      due: r.oldestOverdueDueDate.toISOString().slice(0, 10),
+      days: r.daysOverdue,
+      overdue: r.overdueAmount,
+      outstanding: r.outstandingBalance,
+    });
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportAssetFinancialReportXlsx(ctx: Ctx, period: AssetReportPeriod): Promise<Buffer> {
+  const report = await getAssetFinancialReport(ctx, period);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Asset Financial Summary");
+  ws.columns = [
+    { header: "Account Code", key: "code", width: 14 },
+    { header: "Account Name", key: "name", width: 34 },
+    { header: "Debit", key: "debit", width: 16 },
+    { header: "Credit", key: "credit", width: 16 },
+    { header: "Net", key: "net", width: 16 },
+  ];
+  for (const l of report.lines) {
+    ws.addRow({ code: l.code, name: l.name, debit: l.debit, credit: l.credit, net: l.net });
+  }
+  ws.addRow({});
+  ws.addRow({ name: "Total income recognized", net: report.totalIncomeRecognized });
+  ws.addRow({ name: "Net instalment receivable movement", net: report.netReceivableMovement });
   styleHeader(ws);
   return toBuffer(wb);
 }
