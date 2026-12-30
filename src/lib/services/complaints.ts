@@ -14,6 +14,11 @@ function requireRequest(ctx: Ctx) {
   if (!can(ctx.role, "self.request")) throw new ForbiddenError("self.request");
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 const COMPLAINT_INCLUDE = { notes: { orderBy: { createdAt: "asc" as const } }, member: true };
 
 /** Only Admin may act on an escalated complaint — Treasurer keeps read access but the handoff
@@ -38,7 +43,7 @@ export async function fileComplaint(ctx: Ctx, input: { subject: string; descript
   if (description.length > 4000) throw new Error("Description must be 4000 characters or fewer.");
 
   const complaint = await db.complaint.create({
-    data: { memberId: ctx.memberId, subject, description },
+    data: { memberId: ctx.memberId, subject, description, ...orgScope(ctx) },
   });
   await logAudit(ctx, { action: "COMPLAINT_FILED", entityType: "Complaint", entityId: complaint.id, after: complaint });
   return complaint;
@@ -47,20 +52,20 @@ export async function fileComplaint(ctx: Ctx, input: { subject: string; descript
 export async function listMyComplaints(ctx: Ctx) {
   requireRequest(ctx);
   if (!ctx.memberId) return [];
-  return db.complaint.findMany({ where: { memberId: ctx.memberId }, include: COMPLAINT_INCLUDE, orderBy: { createdAt: "desc" } });
+  return db.complaint.findMany({ where: { memberId: ctx.memberId, ...orgScope(ctx) }, include: COMPLAINT_INCLUDE, orderBy: { createdAt: "desc" } });
 }
 
 export async function listComplaints(ctx: Ctx, opts: { status?: "OPEN" | "ESCALATED" | "RESOLVED" } = {}) {
   requireView(ctx);
   return db.complaint.findMany({
-    where: opts.status ? { status: opts.status } : {},
+    where: { ...(opts.status ? { status: opts.status } : {}), ...orgScope(ctx) },
     include: COMPLAINT_INCLUDE,
     orderBy: { createdAt: "asc" },
   });
 }
 
 export async function getComplaint(ctx: Ctx, id: string) {
-  const complaint = await db.complaint.findUniqueOrThrow({ where: { id }, include: COMPLAINT_INCLUDE });
+  const complaint = await db.complaint.findUniqueOrThrow({ where: { id, ...orgScope(ctx) }, include: COMPLAINT_INCLUDE });
   if (can(ctx.role, "complaint.view")) return complaint;
   if (can(ctx.role, "self.request") && complaint.memberId === ctx.memberId) return complaint;
   throw new ForbiddenError("complaint.view");
@@ -70,11 +75,11 @@ export async function addNote(ctx: Ctx, complaintId: string, body: string) {
   requireManage(ctx);
   const text = body.trim();
   if (!text) throw new Error("Enter a note.");
-  const complaint = await db.complaint.findUniqueOrThrow({ where: { id: complaintId } });
+  const complaint = await db.complaint.findUniqueOrThrow({ where: { id: complaintId, ...orgScope(ctx) } });
   assertCanAct(ctx, complaint.status);
 
   const note = await db.complaintNote.create({
-    data: { complaintId, authorId: ctx.userId, authorName: ctx.name, body: text },
+    data: { complaintId, authorId: ctx.userId, authorName: ctx.name, body: text, ...orgScope(ctx) },
   });
   await logAudit(ctx, { action: "COMPLAINT_NOTE_ADDED", entityType: "Complaint", entityId: complaintId, after: note });
   await notifyMember(complaint.memberId, {
@@ -90,7 +95,7 @@ export async function addNote(ctx: Ctx, complaintId: string, body: string) {
 export async function escalateComplaint(ctx: Ctx, complaintId: string, note: string) {
   const text = note.trim();
   if (!text) throw new Error("Explain why this is being escalated.");
-  const complaint = await db.complaint.findUniqueOrThrow({ where: { id: complaintId } });
+  const complaint = await db.complaint.findUniqueOrThrow({ where: { id: complaintId, ...orgScope(ctx) } });
 
   const isStaff = can(ctx.role, "complaint.manage");
   const isOwner = can(ctx.role, "self.request") && complaint.memberId === ctx.memberId;
@@ -98,8 +103,8 @@ export async function escalateComplaint(ctx: Ctx, complaintId: string, note: str
   if (complaint.status !== "OPEN") throw new Error("Only an open complaint can be escalated.");
 
   const [updated] = await db.$transaction([
-    db.complaint.update({ where: { id: complaintId }, data: { status: "ESCALATED", escalatedAt: new Date(), escalatedById: ctx.userId } }),
-    db.complaintNote.create({ data: { complaintId, authorId: ctx.userId, authorName: ctx.name, body: text } }),
+    db.complaint.update({ where: { id: complaintId, ...orgScope(ctx) }, data: { status: "ESCALATED", escalatedAt: new Date(), escalatedById: ctx.userId } }),
+    db.complaintNote.create({ data: { complaintId, authorId: ctx.userId, authorName: ctx.name, body: text, ...orgScope(ctx) } }),
   ]);
   await logAudit(ctx, { action: "COMPLAINT_ESCALATED", entityType: "Complaint", entityId: complaintId, before: complaint, after: updated });
   if (isStaff) {
@@ -117,12 +122,12 @@ export async function resolveComplaint(ctx: Ctx, complaintId: string, note: stri
   requireManage(ctx);
   const text = note.trim();
   if (!text) throw new Error("Explain how this complaint was resolved.");
-  const complaint = await db.complaint.findUniqueOrThrow({ where: { id: complaintId } });
+  const complaint = await db.complaint.findUniqueOrThrow({ where: { id: complaintId, ...orgScope(ctx) } });
   assertCanAct(ctx, complaint.status);
 
   const [updated] = await db.$transaction([
-    db.complaint.update({ where: { id: complaintId }, data: { status: "RESOLVED", resolvedAt: new Date(), resolvedById: ctx.userId } }),
-    db.complaintNote.create({ data: { complaintId, authorId: ctx.userId, authorName: ctx.name, body: text } }),
+    db.complaint.update({ where: { id: complaintId, ...orgScope(ctx) }, data: { status: "RESOLVED", resolvedAt: new Date(), resolvedById: ctx.userId } }),
+    db.complaintNote.create({ data: { complaintId, authorId: ctx.userId, authorName: ctx.name, body: text, ...orgScope(ctx) } }),
   ]);
   await logAudit(ctx, { action: "COMPLAINT_RESOLVED", entityType: "Complaint", entityId: complaintId, before: complaint, after: updated });
   await notifyMember(complaint.memberId, {

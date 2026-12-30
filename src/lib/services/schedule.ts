@@ -10,6 +10,18 @@ function requirePerm(ctx: Ctx, perm: "schedule.view" | "schedule.post") {
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+/**
+ * Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection
+ * (lib/db.ts) — applied here to the outer lookups only. postSchedule's interactive transaction
+ * still runs through the extended client (Prisma extensions propagate into `$transaction`
+ * callbacks), so every tx.* call inside it is still auto-scoped; it isn't hand-edited call by
+ * call here, since that's a lot of surface on the single most sensitive write path in the app
+ * for marginal benefit over what the extension already does automatically.
+ */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 const DEFERMENT_PENALTY_RATE = 0.10;
 
 export interface ScheduleRow {
@@ -51,7 +63,7 @@ export async function previewSchedule(ctx: Ctx, month: Date): Promise<SchedulePr
   // EXTERNAL members have no payroll to deduct from — they always settle by direct payment, so
   // they never appear on the deduction schedule regardless of what they owe.
   const members = await db.member.findMany({
-    where: { status: "ACTIVE", memberType: "EMPLOYEE", dateJoined: { lte: month } },
+    where: { status: "ACTIVE", memberType: "EMPLOYEE", dateJoined: { lte: month }, ...orgScope(ctx) },
     include: {
       loans: { where: { status: "ACTIVE" }, include: { _count: { select: { repayments: true } } } },
     },
@@ -98,7 +110,7 @@ export async function previewSchedule(ctx: Ctx, month: Date): Promise<SchedulePr
     };
   });
 
-  const alreadyPosted = !!(await db.deductionScheduleRun.findUnique({ where: { month } }));
+  const alreadyPosted = !!(await db.deductionScheduleRun.findUnique({ where: { month, ...orgScope(ctx) } }));
 
   return {
     month,
@@ -117,7 +129,7 @@ export async function previewSchedule(ctx: Ctx, month: Date): Promise<SchedulePr
 /** Posts the schedule: writes contribution + loan repayment ledger rows, updates loan balances/status. */
 export async function postSchedule(ctx: Ctx, month: Date): Promise<SchedulePreview> {
   requirePerm(ctx, "schedule.post");
-  const existing = await db.deductionScheduleRun.findUnique({ where: { month } });
+  const existing = await db.deductionScheduleRun.findUnique({ where: { month, ...orgScope(ctx) } });
   if (existing) throw new Error(`${month.toISOString().slice(0, 7)} has already been posted to payroll.`);
 
   const preview = await previewSchedule(ctx, month);
@@ -199,6 +211,7 @@ export async function postSchedule(ctx: Ctx, month: Date): Promise<SchedulePrevi
         totalSavings: preview.totals.savings,
         totalLoanRepayment: preview.totals.loanRepayment,
         totalDeduction: preview.totals.total,
+        ...orgScope(ctx),
       },
     });
   });
@@ -215,5 +228,5 @@ export async function postSchedule(ctx: Ctx, month: Date): Promise<SchedulePrevi
 
 export async function listPostedRuns(ctx: Ctx) {
   requirePerm(ctx, "schedule.view");
-  return db.deductionScheduleRun.findMany({ orderBy: { month: "desc" } });
+  return db.deductionScheduleRun.findMany({ where: orgScope(ctx), orderBy: { month: "desc" } });
 }

@@ -9,6 +9,11 @@ import { ROLE_PERMISSIONS, can, ForbiddenError, type Permission, type Role } fro
 
 type NotifyInput = { category: NotificationCategory; title: string; body: string; linkHref?: string };
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 async function recordDelivery(
   channel: "EMAIL" | "SMS",
   target: string,
@@ -102,26 +107,26 @@ export async function listMine(ctx: Ctx, opts: { page: number; pageSize?: number
   const pageSize = opts.pageSize ?? DEFAULT_PAGE_SIZE;
   const [items, total] = await Promise.all([
     db.notificationEvent.findMany({
-      where: { userId: ctx.userId },
+      where: { userId: ctx.userId, ...orgScope(ctx) },
       orderBy: { createdAt: "desc" },
       skip: (opts.page - 1) * pageSize,
       take: pageSize,
     }),
-    db.notificationEvent.count({ where: { userId: ctx.userId } }),
+    db.notificationEvent.count({ where: { userId: ctx.userId, ...orgScope(ctx) } }),
   ]);
   return paginate(items, total, opts.page, pageSize);
 }
 
 export async function unreadCount(ctx: Ctx): Promise<number> {
-  return db.notificationEvent.count({ where: { userId: ctx.userId, readAt: null } });
+  return db.notificationEvent.count({ where: { userId: ctx.userId, readAt: null, ...orgScope(ctx) } });
 }
 
 export async function markRead(ctx: Ctx, id: string) {
-  await db.notificationEvent.updateMany({ where: { id, userId: ctx.userId, readAt: null }, data: { readAt: new Date() } });
+  await db.notificationEvent.updateMany({ where: { id, userId: ctx.userId, readAt: null, ...orgScope(ctx) }, data: { readAt: new Date() } });
 }
 
 export async function markAllRead(ctx: Ctx) {
-  await db.notificationEvent.updateMany({ where: { userId: ctx.userId, readAt: null }, data: { readAt: new Date() } });
+  await db.notificationEvent.updateMany({ where: { userId: ctx.userId, readAt: null, ...orgScope(ctx) }, data: { readAt: new Date() } });
 }
 
 /** Every outbound email/SMS attempt — sent, skipped (provider not configured) or failed, with the
@@ -135,6 +140,7 @@ export async function markAllRead(ctx: Ctx) {
 export async function listNotificationDeliveries(ctx: Ctx, opts: { take?: number } = {}) {
   if (!can(ctx.role, "audit.view")) throw new ForbiddenError("audit.view");
   const deliveries = await db.notificationDelivery.findMany({
+    where: orgScope(ctx),
     orderBy: { createdAt: "desc" },
     take: opts.take ?? 200,
   });
@@ -161,7 +167,7 @@ export async function listNotificationDeliveries(ctx: Ctx, opts: { take?: number
 export async function retryNotificationDelivery(ctx: Ctx, id: string) {
   if (!can(ctx.role, "settings.manage")) throw new ForbiddenError("settings.manage");
 
-  const original = await db.notificationDelivery.findUniqueOrThrow({ where: { id } });
+  const original = await db.notificationDelivery.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (original.status !== "FAILED") throw new Error("Only a failed delivery can be retried.");
   if (!original.title || !original.body) throw new Error("This delivery has no stored message content to retry.");
 

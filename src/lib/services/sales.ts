@@ -13,6 +13,11 @@ function requirePerm(ctx: Ctx, perm: "sale.view" | "sale.manage" | "self.request
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+/** Belt-and-braces multi-org scoping alongside the Prisma extension's automatic injection (lib/db.ts). */
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 /** Product Sales runs as a seasonal campaign (e.g. the festive period) rather than year-round —
  * Admin opens and closes the window in Organization Settings. Neither a member's purchase
  * request nor a staff-created sale can go through while it's closed. */
@@ -100,6 +105,7 @@ export async function createSale(ctx: Ctx, input: SaleInput) {
   const sale = await db.productSale.create({
     data: {
       ...data,
+      ...orgScope(ctx),
       status: autoApprove ? "ACTIVE" : "PENDING",
       requestedById: ctx.userId,
       isExceptionRequest: isException,
@@ -125,7 +131,7 @@ export async function requestSale(ctx: Ctx, input: Omit<SaleInput, "memberId">) 
   const { isException } = await resolveEligibility(full);
   const data = buildSaleData(full);
   const sale = await db.productSale.create({
-    data: { ...data, status: "PENDING", requestedById: ctx.userId, isExceptionRequest: isException, exceptionReason: isException ? input.exceptionReason!.trim() : null },
+    data: { ...data, ...orgScope(ctx), status: "PENDING", requestedById: ctx.userId, isExceptionRequest: isException, exceptionReason: isException ? input.exceptionReason!.trim() : null },
   });
   await logAudit(ctx, {
     action: isException ? "SALE_EXCEPTION_REQUESTED" : "SALE_REQUESTED_BY_MEMBER",
@@ -152,15 +158,15 @@ async function assertCanReview(ctx: Ctx, requestedById: string | null, isExcepti
 
 export async function listPendingSales(ctx: Ctx) {
   requirePerm(ctx, "approvals.manage");
-  return db.productSale.findMany({ where: { status: "PENDING" }, include: { member: true }, orderBy: { createdAt: "asc" } });
+  return db.productSale.findMany({ where: { status: "PENDING", ...orgScope(ctx) }, include: { member: true }, orderBy: { createdAt: "asc" } });
 }
 
 export async function approveSale(ctx: Ctx, saleId: string) {
-  const sale = await db.productSale.findUniqueOrThrow({ where: { id: saleId } });
+  const sale = await db.productSale.findUniqueOrThrow({ where: { id: saleId, ...orgScope(ctx) } });
   if (sale.status !== "PENDING") throw new Error("Only pending purchases can be approved.");
   await assertCanReview(ctx, sale.requestedById, sale.isExceptionRequest);
   const updated = await db.productSale.update({
-    where: { id: saleId },
+    where: { id: saleId, ...orgScope(ctx) },
     data: { status: "ACTIVE", approvedById: ctx.userId, approvedAt: new Date() },
   });
   await logAudit(ctx, { action: "SALE_APPROVED", entityType: "ProductSale", entityId: saleId, before: sale, after: updated });
@@ -168,11 +174,11 @@ export async function approveSale(ctx: Ctx, saleId: string) {
 }
 
 export async function rejectSale(ctx: Ctx, saleId: string, reason: string) {
-  const sale = await db.productSale.findUniqueOrThrow({ where: { id: saleId } });
+  const sale = await db.productSale.findUniqueOrThrow({ where: { id: saleId, ...orgScope(ctx) } });
   if (sale.status !== "PENDING") throw new Error("Only pending purchases can be rejected.");
   await assertCanReview(ctx, sale.requestedById, sale.isExceptionRequest);
   const updated = await db.productSale.update({
-    where: { id: saleId },
+    where: { id: saleId, ...orgScope(ctx) },
     data: { status: "REJECTED", approvedById: ctx.userId, approvedAt: new Date(), rejectionReason: reason },
   });
   await logAudit(ctx, { action: "SALE_REJECTED", entityType: "ProductSale", entityId: saleId, before: sale, after: updated });
@@ -182,7 +188,7 @@ export async function rejectSale(ctx: Ctx, saleId: string, reason: string) {
 export async function listSales(ctx: Ctx, opts: { memberId?: string; status?: string } = {}) {
   requirePerm(ctx, "sale.view");
   return db.productSale.findMany({
-    where: { memberId: opts.memberId, status: opts.status as any },
+    where: { memberId: opts.memberId, status: opts.status as any, ...orgScope(ctx) },
     include: { member: true },
     orderBy: { createdAt: "desc" },
   });
@@ -193,7 +199,7 @@ export async function listSalesPaginated(
   opts: { memberId?: string; status?: string; page: number; pageSize: number },
 ): Promise<Paginated<Awaited<ReturnType<typeof listSales>>[number]>> {
   requirePerm(ctx, "sale.view");
-  const where = { memberId: opts.memberId, status: opts.status as any };
+  const where = { memberId: opts.memberId, status: opts.status as any, ...orgScope(ctx) };
   const [items, total] = await Promise.all([
     db.productSale.findMany({ where, include: { member: true }, orderBy: { createdAt: "desc" }, skip: (opts.page - 1) * opts.pageSize, take: opts.pageSize }),
     db.productSale.count({ where }),
@@ -214,7 +220,7 @@ export async function recordSaleRepayment(
 ) {
   requirePerm(ctx, "sale.manage");
   if (input.amount <= 0) throw new Error("Amount must be greater than zero.");
-  const sale = await db.productSale.findUniqueOrThrow({ where: { id: saleId } });
+  const sale = await db.productSale.findUniqueOrThrow({ where: { id: saleId, ...orgScope(ctx) } });
   if (sale.status !== "ACTIVE") throw new Error("Only active purchases can receive a repayment.");
 
   const applied = Math.min(round2(input.amount), num(sale.outstandingBalance));
@@ -243,10 +249,11 @@ export async function recordSaleRepayment(
         balanceAfter,
         reference: input.reference || null,
         recordedById: ctx.userId,
+        ...orgScope(ctx),
       },
     }),
     db.productSale.update({
-      where: { id: saleId },
+      where: { id: saleId, ...orgScope(ctx) },
       data: { outstandingBalance: balanceAfter, status: balanceAfter <= 0 ? "COMPLETED" : sale.status },
     }),
   ]);
