@@ -252,16 +252,22 @@ async function applyLatePenaltyIfDue(
 export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: RecordPaymentInput) {
   requirePerm(ctx, "assetAcquisition.manage");
   if (!(input.amount > 0)) throw new Error("Amount must be greater than zero.");
-  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
-  if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can receive a payment.");
-  if (allocation.numberOfInstalments == null) throw new Error("Generate a payment plan before recording payments.");
-  const outstandingBalance = num(allocation.outstandingBalance);
-  if (outstandingBalance <= 0) throw new Error("This allocation's payment plan is already fully settled.");
+  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+  if (existing.status !== "ACTIVE") throw new Error("Only an active allocation can receive a payment.");
+  if (existing.numberOfInstalments == null) throw new Error("Generate a payment plan before recording payments.");
 
   const paidOn = new Date(input.paidOn);
   const settings = await getCachedAssetPurchaseSettings();
 
   return db.$transaction(async (tx) => {
+    // Re-read inside the transaction — not the pre-transaction `existing` — and guard the final
+    // write below with a conditional update against this exact value, so a concurrent payment or
+    // restructure that commits in between isn't silently clobbered by a stale balance.
+    const allocation = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+    if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can receive a payment.");
+    const outstandingBalance = num(allocation.outstandingBalance);
+    if (outstandingBalance <= 0) throw new Error("This allocation's payment plan is already fully settled.");
+
     const penalty = await applyLatePenaltyIfDue(ctx, tx, allocationId, paidOn, settings);
     const effectiveOutstanding = round2(outstandingBalance + penalty);
 
@@ -359,10 +365,13 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
       },
     });
 
-    await tx.assetAllocation.update({
-      where: { id: allocationId },
+    const result = await tx.assetAllocation.updateMany({
+      where: { id: allocationId, outstandingBalance },
       data: { outstandingBalance: balanceAfter, status: balanceAfter <= 0 ? "COMPLETED" : undefined },
     });
+    if (result.count === 0) {
+      throw new Error("This allocation was just changed by another payment or restructure — refresh and try again.");
+    }
     await syncOwnershipStage(tx, allocationId);
 
     await logAudit(ctx, {
@@ -488,17 +497,28 @@ export interface RestructureInput {
  */
 export async function restructureAssetAllocation(ctx: Ctx, allocationId: string, input: RestructureInput) {
   requirePerm(ctx, "assetAcquisition.manage");
-  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
-  if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can be restructured.");
-  if (allocation.numberOfInstalments == null) throw new Error("This allocation has no payment plan to restructure.");
-  const outstandingBalance = num(allocation.outstandingBalance);
-  if (outstandingBalance <= 0) throw new Error("This allocation's plan is already fully settled — there's nothing to restructure.");
+  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+  if (existing.status !== "ACTIVE") throw new Error("Only an active allocation can be restructured.");
+  if (existing.numberOfInstalments == null) throw new Error("This allocation has no payment plan to restructure.");
   if (input.interestRate < 0) throw new Error("Interest rate cannot be negative.");
   if (!Number.isInteger(input.numberOfInstalments) || input.numberOfInstalments < 1) {
     throw new Error("Number of instalments must be a whole number of at least 1.");
   }
+  const settings = await getCachedAssetPurchaseSettings();
+  const termMonths = approxTermMonths(input.numberOfInstalments, input.frequency, input.customIntervalDays);
+  if (termMonths > settings.maxInstalmentMonths) {
+    throw new Error(`This term is too long — the policy caps instalment plans at ${settings.maxInstalmentMonths} months.`);
+  }
 
   return db.$transaction(async (tx) => {
+    // Re-read the allocation inside the transaction — not the pre-transaction `existing` — and
+    // guard the final write below with a conditional update against this exact value, so a payment
+    // or another restructure that commits in between isn't silently clobbered by a stale balance.
+    const allocation = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+    if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can be restructured.");
+    const outstandingBalance = num(allocation.outstandingBalance);
+    if (outstandingBalance <= 0) throw new Error("This allocation's plan is already fully settled — there's nothing to restructure.");
+
     const unpaid = await tx.assetInstalment.findMany({
       where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] } },
       orderBy: { periodIndex: "asc" },
@@ -574,8 +594,8 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
     }
 
     const newOutstandingBalance = round2(remainingPrincipal + newTotalInterest);
-    const updated = await tx.assetAllocation.update({
-      where: { id: allocationId },
+    const result = await tx.assetAllocation.updateMany({
+      where: { id: allocationId, outstandingBalance },
       data: {
         interestRate: input.interestRate,
         frequency: input.frequency,
@@ -590,6 +610,10 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
         outstandingBalance: newOutstandingBalance,
       },
     });
+    if (result.count === 0) {
+      throw new Error("This allocation was just changed by another payment or restructure — refresh and try again.");
+    }
+    const updated = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
 
     await syncOwnershipStage(tx, allocationId);
     await logAudit(ctx, {

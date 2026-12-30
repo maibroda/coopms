@@ -242,15 +242,32 @@ function validateDocumentFile(file: AssetDocumentFileInput) {
   }
 }
 
+/** Confirms the polymorphic entityId actually points at something, for every entityType — not
+ * just ASSET — so a typo'd or stale id can't silently create an orphaned AssetDocument that no
+ * listAssetDocuments call will ever surface. */
+async function assertDocumentEntityExists(entityType: AssetDocumentEntityType, entityId: string) {
+  const exists = await (() => {
+    switch (entityType) {
+      case "ASSET":
+        return db.assetAcquisition.findUnique({ where: { id: entityId }, select: { id: true } });
+      case "APPLICATION":
+        return db.assetApplication.findUnique({ where: { id: entityId }, select: { id: true } });
+      case "ALLOCATION":
+        return db.assetAllocation.findUnique({ where: { id: entityId }, select: { id: true } });
+      case "OWNERSHIP_RECORD":
+        return db.assetOwnershipRecord.findUnique({ where: { id: entityId }, select: { id: true } });
+    }
+  })();
+  if (!exists) throw new Error("The record this document is being attached to could not be found.");
+}
+
 export async function uploadAssetDocument(
   ctx: Ctx,
   input: { entityType: AssetDocumentEntityType; entityId: string; documentType: AssetDocumentType; file: AssetDocumentFileInput },
 ) {
   requirePerm(ctx, "assetAcquisition.manage");
   validateDocumentFile(input.file);
-  if (input.entityType === "ASSET") {
-    await db.assetAcquisition.findUniqueOrThrow({ where: { id: input.entityId } });
-  }
+  await assertDocumentEntityExists(input.entityType, input.entityId);
   const doc = await db.assetDocument.create({
     data: {
       entityType: input.entityType,
