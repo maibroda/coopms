@@ -35,6 +35,7 @@ import { listAuditLog } from "./auditLog";
 import { listComplaints } from "./complaints";
 import { listNotificationDeliveries } from "./notifications";
 import { listPaymentClaims } from "./paymentClaims";
+import { listAssets } from "./assetAcquisitions";
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   ws.getRow(1).font = { bold: true };
@@ -146,6 +147,40 @@ export async function exportSalesXlsx(ctx: Ctx): Promise<Buffer> {
       monthly: num(s.monthlyDeduction),
       outstanding: num(s.outstandingBalance),
       status: s.status,
+    });
+  }
+  styleHeader(ws);
+  return toBuffer(wb);
+}
+
+export async function exportAssetAcquisitionsXlsx(ctx: Ctx): Promise<Buffer> {
+  const assets = await listAssets(ctx);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Asset Acquisitions");
+  ws.columns = [
+    { header: "Title", key: "title", width: 28 },
+    { header: "Category", key: "category", width: 20 },
+    { header: "Location", key: "location", width: 26 },
+    { header: "Acquisition Cost", key: "cost", width: 18 },
+    { header: "Acquisition Expenses", key: "expenses", width: 18 },
+    { header: "Selling Price", key: "sellingPrice", width: 16 },
+    { header: "Total Units", key: "units", width: 12 },
+    { header: "Acquisition Date", key: "date", width: 16 },
+    { header: "Funding Source", key: "fundingSource", width: 24 },
+    { header: "Status", key: "status", width: 16 },
+  ];
+  for (const a of assets) {
+    ws.addRow({
+      title: a.title,
+      category: a.category,
+      location: a.location,
+      cost: num(a.acquisitionCost),
+      expenses: num(a.acquisitionExpenses),
+      sellingPrice: num(a.sellingPrice),
+      units: a.totalUnits,
+      date: a.acquisitionDate.toISOString().slice(0, 10),
+      fundingSource: a.fundingSourceAccount?.name ?? "",
+      status: a.status,
     });
   }
   styleHeader(ws);

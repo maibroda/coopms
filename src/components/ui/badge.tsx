@@ -21,6 +21,7 @@ const STATUS_TONE: Record<string, Tone> = {
   REJECTED: "red",
   CONFIRMED: "green",
   DRAFT: "amber",
+  PENDING_APPROVAL: "amber",
   APPROVED: "green",
   AWAITING_CLAIM: "gray",
   CLAIMED: "blue",

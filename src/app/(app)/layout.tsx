@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Bell, LogOut } from "lucide-react";
 import { requirePage } from "@/lib/auth/session";
 import { can } from "@/lib/auth/permissions";
-import { NAV, SELF_NAV } from "@/lib/nav";
+import { NAV, SELF_NAV, type NavItem } from "@/lib/nav";
 import { getCachedSettings } from "@/lib/services/settings";
 import { unreadCount } from "@/lib/services/notifications";
 import { Sidebar } from "@/components/sidebar";
@@ -11,7 +11,11 @@ import { logoutAction } from "@/app/actions/auth";
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await requirePage();
   const [settings, unread] = await Promise.all([getCachedSettings(), unreadCount(ctx)]);
-  const items = [...NAV, ...SELF_NAV].filter((i) => can(ctx.role, i.perm));
+  const filterNav = (navItems: NavItem[]): NavItem[] =>
+    navItems
+      .filter((i) => can(ctx.role, i.perm))
+      .map((i) => (i.children ? { ...i, children: i.children.filter((c) => can(ctx.role, c.perm)) } : i));
+  const items = filterNav([...NAV, ...SELF_NAV]);
 
   return (
     <div className="min-h-screen">

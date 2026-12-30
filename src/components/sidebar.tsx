@@ -22,6 +22,7 @@ import {
   BookOpen,
   Mail,
   Receipt,
+  Building2,
   UserCog,
   type LucideIcon,
 } from "lucide-react";
@@ -45,6 +46,7 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   BookOpen,
   Mail,
   Receipt,
+  Building2,
   UserCog,
 };
 
@@ -57,24 +59,47 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => v
         const active = isActive(i.href);
         const Icon = ICONS[i.icon];
         return (
-          <Link
-            key={i.href}
-            href={i.href}
-            onClick={onNavigate}
-            className={cn(
-              "group relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-300 transition-colors hover:bg-white/10 hover:text-white",
-              active && "bg-white/10 font-medium text-white",
-            )}
-          >
-            <span
+          <div key={i.href}>
+            <Link
+              href={i.href}
+              onClick={onNavigate}
               className={cn(
-                "absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-emerald-400 opacity-0 transition-opacity",
-                active && "opacity-100",
+                "group relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-300 transition-colors hover:bg-white/10 hover:text-white",
+                active && "bg-white/10 font-medium text-white",
               )}
-            />
-            <Icon className={cn("h-4 w-4 shrink-0 text-slate-400 transition-colors group-hover:text-emerald-300", active && "text-emerald-300")} />
-            {i.label}
-          </Link>
+            >
+              <span
+                className={cn(
+                  "absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-emerald-400 opacity-0 transition-opacity",
+                  active && "opacity-100",
+                )}
+              />
+              <Icon className={cn("h-4 w-4 shrink-0 text-slate-400 transition-colors group-hover:text-emerald-300", active && "text-emerald-300")} />
+              {i.label}
+            </Link>
+            {i.children && i.children.length > 0 && (
+              <div className="ml-6 mt-0.5 space-y-0.5 border-l border-white/10 pl-2">
+                {i.children.map((c) => {
+                  const childActive = isActive(c.href);
+                  const ChildIcon = ICONS[c.icon];
+                  return (
+                    <Link
+                      key={c.href}
+                      href={c.href}
+                      onClick={onNavigate}
+                      className={cn(
+                        "group relative flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-400 transition-colors hover:bg-white/10 hover:text-white",
+                        childActive && "bg-white/10 font-medium text-white",
+                      )}
+                    >
+                      <ChildIcon className={cn("h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-emerald-300", childActive && "text-emerald-300")} />
+                      {c.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         );
       })}
     </nav>
