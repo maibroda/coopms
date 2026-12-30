@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requirePage } from "@/lib/auth/session";
-import { getDeclaration, listAllocations } from "@/lib/services/dividends";
+import { getDeclaration, listAllocations, listExcludedMembers } from "@/lib/services/dividends";
 import { can } from "@/lib/auth/permissions";
 import { naira } from "@/lib/money";
 import { fmtDate } from "@/lib/dates";
@@ -28,9 +28,10 @@ export default async function DividendDeclarationPage({
   const { page: pageParam } = await searchParams;
   const page = parsePage(pageParam);
 
-  const [declaration, result] = await Promise.all([
+  const [declaration, result, excluded] = await Promise.all([
     getDeclaration(ctx, id),
     listAllocations(ctx, id, { page, pageSize: DEFAULT_PAGE_SIZE }),
+    listExcludedMembers(ctx, id),
   ]);
 
   const isNewShape = declaration.scenarioSnapshots.length > 0;
@@ -226,6 +227,35 @@ export default async function DividendDeclarationPage({
         </Table>
         <PaginationControls page={result.page} totalPages={result.totalPages} total={result.total} searchParams={{}} />
       </Card>
+
+      {isNewShape && excluded.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Excluded members ({excluded.length})</CardTitle>
+          </CardHeader>
+          <Table>
+            <THead>
+              <TR>
+                <TH>Member</TH>
+                <TH>Reason</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {excluded.map((a) => (
+                <TR key={a.id}>
+                  <TD>
+                    <Link href={`/members/${a.memberId}`} className="text-primary underline">
+                      {a.member.fullName}
+                    </Link>
+                    <span className="ml-1 text-xs text-muted-foreground">({a.member.membershipNumber})</span>
+                  </TD>
+                  <TD className="text-sm text-muted-foreground">{a.exclusionReason ?? "—"}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </Card>
+      )}
     </div>
   );
 }

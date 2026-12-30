@@ -170,7 +170,9 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
   }
 
   // Per scenario: compute every member's eligible basis, apply inactive/new-joiner/min-balance
-  // rules, then split the scenario's pool proportionally among those who qualify.
+  // rules, then split the scenario's pool proportionally among those who qualify. Members who end
+  // up with eligible === 0 under a scenario also get a human-readable reason for that scenario,
+  // used below to explain a member whose total dividend comes out to zero across every scenario.
   const scenarioResults = scenarios.map((scenario) => {
     const perMember = members.map((m) => {
       const basisInput = memberBasisInputs.get(m.id)!;
@@ -179,14 +181,20 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
         ? computeEligibleBasis(scenario.calculationBasis, basisInput, yearStart, yearEnd, scenario.newJoinerTreatment === "FULL")
         : 0;
       const minBalance = scenario.minQualifyingBalance != null ? num(scenario.minQualifyingBalance) : null;
+      let reason: string | null = null;
+      if (!applies && basisInput.status === "INACTIVE") reason = `${scenario.label}: excluded — inactive member`;
+      else if (!applies) reason = `${scenario.label}: excluded — joined this year`;
+      else if (minBalance != null && eligible < minBalance) reason = `${scenario.label}: below the ₦${minBalance.toLocaleString()} minimum qualifying balance`;
+      else if (eligible === 0) reason = `${scenario.label}: zero eligible balance`;
       if (minBalance != null && eligible < minBalance) eligible = 0;
-      return { memberId: m.id, eligible: round2(eligible) };
+      return { memberId: m.id, eligible: round2(eligible), reason: eligible === 0 ? reason : null };
     });
     const totalEligibleBasis = round2(sum(perMember.map((p) => p.eligible)));
     const poolAmount = round2(dividendAmount * num(scenario.percentage));
     const allocations = perMember.map((p) => ({
       memberId: p.memberId,
       eligible: p.eligible,
+      reason: p.reason,
       amount: totalEligibleBasis > 0 ? round2((poolAmount * p.eligible) / totalEligibleBasis) : 0,
     }));
     const allocatedSum = round2(sum(allocations.map((a) => a.amount)));
@@ -200,9 +208,11 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
   });
 
   const totalDividendByMember = new Map<string, number>();
+  const exclusionReasonsByMember = new Map<string, string[]>();
   for (const r of scenarioResults) {
     for (const a of r.allocations) {
       totalDividendByMember.set(a.memberId, round2((totalDividendByMember.get(a.memberId) ?? 0) + a.amount));
+      if (a.reason) exclusionReasonsByMember.set(a.memberId, [...(exclusionReasonsByMember.get(a.memberId) ?? []), a.reason]);
     }
   }
 
@@ -229,9 +239,14 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
         distributionMethod: settings.dividendDistributionMethod,
         declaredById: ctx.userId,
         allocations: {
-          create: members
-            .filter((m) => (totalDividendByMember.get(m.id) ?? 0) > 0)
-            .map((m) => ({ memberId: m.id, totalDividend: totalDividendByMember.get(m.id) ?? 0 })),
+          create: members.map((m) => {
+            const totalDividend = totalDividendByMember.get(m.id) ?? 0;
+            return {
+              memberId: m.id,
+              totalDividend,
+              exclusionReason: totalDividend === 0 ? (exclusionReasonsByMember.get(m.id) ?? []).join("; ") || null : null,
+            };
+          }),
         },
       },
       include: { allocations: true },
@@ -434,7 +449,7 @@ export async function getMyDividendHistory(ctx: Ctx) {
   if (!can(ctx.role, "self.view")) throw new ForbiddenError("self.view");
   if (!ctx.memberId) return [];
   return db.dividendAllocation.findMany({
-    where: { memberId: ctx.memberId, declaration: { status: "APPROVED" } },
+    where: { memberId: ctx.memberId, declaration: { status: "APPROVED" }, totalDividend: { gt: 0 } },
     include: { declaration: { select: { year: true, approvedAt: true } } },
     orderBy: { declaration: { year: "desc" } },
   });
@@ -442,9 +457,10 @@ export async function getMyDividendHistory(ctx: Ctx) {
 
 export async function listAllocations(ctx: Ctx, declarationId: string, opts: { page: number; pageSize: number }) {
   requireView(ctx);
+  const where = { declarationId, totalDividend: { gt: 0 } };
   const [items, total] = await Promise.all([
     db.dividendAllocation.findMany({
-      where: { declarationId },
+      where,
       include: {
         member: { select: { membershipNumber: true, fullName: true } },
         scenarioAllocations: true,
@@ -453,7 +469,20 @@ export async function listAllocations(ctx: Ctx, declarationId: string, opts: { p
       skip: (opts.page - 1) * opts.pageSize,
       take: opts.pageSize,
     }),
-    db.dividendAllocation.count({ where: { declarationId } }),
+    db.dividendAllocation.count({ where }),
   ]);
   return paginate(items, total, opts.page, opts.pageSize);
+}
+
+/** Members excluded from this declaration entirely (zero dividend under every active scenario),
+ * with the reason recorded at declare time — see declareOrRecomputeDraft's exclusionReason. Only
+ * meaningful for new-shape (scenario-engine) declarations; old-shape ones never created a
+ * zero-dividend row at all, so this is simply empty for them. */
+export async function listExcludedMembers(ctx: Ctx, declarationId: string) {
+  requireView(ctx);
+  return db.dividendAllocation.findMany({
+    where: { declarationId, totalDividend: { lte: 0 } },
+    include: { member: { select: { membershipNumber: true, fullName: true } } },
+    orderBy: { member: { fullName: "asc" } },
+  });
 }
