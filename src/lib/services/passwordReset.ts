@@ -38,7 +38,12 @@ export async function requestPasswordReset(email: string, baseUrl: string): Prom
 
   const rawToken = randomBytes(32).toString("hex");
   await db.passwordResetToken.create({
-    data: { userId: user.id, tokenHash: hashToken(rawToken), expiresAt: new Date(Date.now() + TOKEN_TTL_MS) },
+    data: {
+      userId: user.id,
+      tokenHash: hashToken(rawToken),
+      expiresAt: new Date(Date.now() + TOKEN_TTL_MS),
+      organizationId: user.organizationId,
+    },
   });
 
   const link = `${baseUrl}/reset-password?token=${rawToken}`;

@@ -25,9 +25,16 @@ export async function authenticate(email: string, password: string) {
   return user;
 }
 
-export async function createUser(input: { email: string; password: string; name: string; role: Role; memberId?: string | null }) {
+export async function createUser(input: {
+  email: string;
+  password: string;
+  name: string;
+  role: Role;
+  memberId?: string | null;
+  organizationId?: string | null;
+}) {
   const passwordHash = await bcrypt.hash(input.password, 10);
-  const organizationId = await getDefaultOrganizationId();
+  const organizationId = input.organizationId !== undefined ? input.organizationId : await getDefaultOrganizationId();
   return db.user.create({
     data: {
       email: input.email.trim().toLowerCase(),
