@@ -74,6 +74,10 @@ describe("Asset acquisition reports — summary, member purchase, collection, al
       db.auditLog.deleteMany(),
       db.member.deleteMany({ where: { email: { contains: "ay-report-test-" } } }),
       db.user.deleteMany({ where: { email: { contains: "ay-report-test-" } } }),
+      // JournalEntryLine history is never deleted by anything else, and the 2099 window below is
+      // a *read* filter, not a cleanup rule — a prior run's own postings in that same window would
+      // otherwise double up with this run's, inflating the financial-report test's totals.
+      db.journalEntry.deleteMany({ where: { entryDate: { gte: new Date("2099-01-01"), lte: new Date("2099-12-31") } } }),
     ]);
     const admin = await createUser({ email: "ay-report-test-admin@test.local", password: "Password123!", name: "AY Report Test Admin", role: "ADMIN" });
     adminCtx = { userId: admin.id, role: "ADMIN", name: admin.name, email: admin.email };
@@ -133,6 +137,7 @@ describe("Asset acquisition reports — summary, member purchase, collection, al
     await db.assetApplication.deleteMany();
     await db.assetUnit.deleteMany();
     await db.assetAcquisition.deleteMany();
+    await db.journalEntry.deleteMany({ where: { entryDate: { gte: new Date("2099-01-01"), lte: new Date("2099-12-31") } } });
     await db.$disconnect();
   });
 
