@@ -51,6 +51,7 @@ export const NAV: NavItem[] = [
       { href: "/asset-acquisitions/new", label: "Asset Acquisition", perm: "assetAcquisition.manage", icon: "Building2" },
       { href: "/asset-applications", label: "Applications", perm: "assetAcquisition.view", icon: "Building2" },
       { href: "/asset-allocations", label: "Allocations", perm: "assetAcquisition.view", icon: "Building2" },
+      { href: "/reports/asset-acquisitions", label: "Reports", perm: "reports.view", icon: "BarChart3" },
     ],
   },
   { href: "/complaints", label: "Complaints", perm: "complaint.view", icon: "MessageCircle" },
