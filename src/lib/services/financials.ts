@@ -136,7 +136,7 @@ export interface YearCloseInput {
 
 export async function getYearClose(ctx: Ctx, year: number) {
   requireView(ctx);
-  return db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } });
+  return db.financialYearClose.findFirst({ where: { year, ...orgScope(ctx) } });
 }
 
 export async function listYearCloses(ctx: Ctx) {
@@ -158,7 +158,7 @@ export async function saveYearClose(ctx: Ctx, input: YearCloseInput) {
   if (!Number.isInteger(input.year) || input.year < 2000 || input.year > 2100) {
     throw new Error("Enter a valid financial year.");
   }
-  const existing = await db.financialYearClose.findUnique({ where: { year: input.year, ...orgScope(ctx) } });
+  const existing = await db.financialYearClose.findFirst({ where: { year: input.year, ...orgScope(ctx) } });
   if (existing?.status === "APPROVED") {
     throw new Error(`${input.year}'s financial year close is already approved and locked.`);
   }
@@ -190,11 +190,13 @@ export async function saveYearClose(ctx: Ctx, input: YearCloseInput) {
     closedById: ctx.userId,
   };
 
-  const row = await db.financialYearClose.upsert({
-    where: { year: input.year, ...orgScope(ctx) },
-    create: { year: input.year, ...data, ...orgScope(ctx) },
-    update: data,
-  });
+  // Can't use a true upsert here: Prisma's generated compound-unique selector for
+  // (organizationId, year) requires a non-null organizationId, which an unscoped ctx doesn't
+  // have (see the Member.membershipNumber schema comment). `existing` was already looked up
+  // above via the org-scoped findFirst, so branch on that instead.
+  const row = existing
+    ? await db.financialYearClose.update({ where: { id: existing.id }, data })
+    : await db.financialYearClose.create({ data: { year: input.year, ...data, ...orgScope(ctx) } });
 
   await logAudit(ctx, {
     action: existing ? "YEAR_CLOSE_UPDATED" : "YEAR_CLOSE_CREATED",
@@ -208,7 +210,7 @@ export async function saveYearClose(ctx: Ctx, input: YearCloseInput) {
 
 export async function approveYearClose(ctx: Ctx, year: number) {
   requireManage(ctx);
-  const existing = await db.financialYearClose.findUniqueOrThrow({ where: { year, ...orgScope(ctx) } });
+  const existing = await db.financialYearClose.findFirstOrThrow({ where: { year, ...orgScope(ctx) } });
   if (existing.status === "APPROVED") throw new Error("This financial year close is already approved.");
 
   // Post the year's depreciation charge to the ledger first, as a parallel audit record — same
@@ -241,7 +243,7 @@ export async function approveYearClose(ctx: Ctx, year: number) {
   }
 
   const row = await db.financialYearClose.update({
-    where: { year, ...orgScope(ctx) },
+    where: { id: existing.id },
     data: { status: "APPROVED", closedById: ctx.userId, closedAt: new Date() },
   });
   await logAudit(ctx, {
@@ -374,7 +376,7 @@ export interface TradingAccount {
  * installment credit, not wholesale trading. No live source; entirely from the year's close. */
 export async function getTradingAccount(ctx: Ctx, year: number): Promise<TradingAccount> {
   requireView(ctx);
-  const close = await db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } });
+  const close = await db.financialYearClose.findFirst({ where: { year, ...orgScope(ctx) } });
   const salesOfCommodities = num(close?.salesOfCommodities);
   const purchasesOfCommodities = num(close?.purchasesOfCommodities);
   const closingStock = num(close?.closingStock);
@@ -410,7 +412,7 @@ export async function getProfitOrLoss(ctx: Ctx, year: number): Promise<ProfitOrL
   const { start, end } = yearBounds(year);
   const [trading, close, interestOnLoansNormal, expenseRows, fixedAssets] = await Promise.all([
     getTradingAccount(ctx, year),
-    db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } }),
+    db.financialYearClose.findFirst({ where: { year, ...orgScope(ctx) } }),
     loanInterestDuring(start, end, ctx),
     db.expense.findMany({ where: { year, ...orgScope(ctx) }, orderBy: { createdAt: "asc" } }),
     getFixedAssetsAsOf(ctx, year),
@@ -485,7 +487,7 @@ export async function getStatementOfFinancialPosition(ctx: Ctx, year: number): P
   const { end } = yearBounds(year);
   const [close, settings, bankBalances, loanToMembersNormal, tradeDebtors, membersOrdinarySavings, declaration, profitOrLoss, priorFunds, fixedAssets] =
     await Promise.all([
-      db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } }),
+      db.financialYearClose.findFirst({ where: { year, ...orgScope(ctx) } }),
       getSettings(),
       getBankBalances(ctx, year),
       outstandingLoanBalanceAsOf(end, ctx),
@@ -596,8 +598,8 @@ export async function getComparativeAnalysis(ctx: Ctx, year: number): Promise<Co
 
   const [thisClose, priorClose, savingsBegin, savingsDuringYear, savingsEnd, loansBegin, loansGranted, loansRefunded, loansEnd] =
     await Promise.all([
-      db.financialYearClose.findUnique({ where: { year, ...orgScope(ctx) } }),
-      db.financialYearClose.findUnique({ where: { year: year - 1, ...orgScope(ctx) } }),
+      db.financialYearClose.findFirst({ where: { year, ...orgScope(ctx) } }),
+      db.financialYearClose.findFirst({ where: { year: year - 1, ...orgScope(ctx) } }),
       savingsAsOf(new Date(Date.UTC(year - 1, 11, 31)), ctx),
       savingsDuring(start, end, ctx),
       savingsAsOf(end, ctx),

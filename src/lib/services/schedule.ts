@@ -110,7 +110,7 @@ export async function previewSchedule(ctx: Ctx, month: Date): Promise<SchedulePr
     };
   });
 
-  const alreadyPosted = !!(await db.deductionScheduleRun.findUnique({ where: { month, ...orgScope(ctx) } }));
+  const alreadyPosted = !!(await db.deductionScheduleRun.findFirst({ where: { month, ...orgScope(ctx) } }));
 
   return {
     month,
@@ -129,7 +129,7 @@ export async function previewSchedule(ctx: Ctx, month: Date): Promise<SchedulePr
 /** Posts the schedule: writes contribution + loan repayment ledger rows, updates loan balances/status. */
 export async function postSchedule(ctx: Ctx, month: Date): Promise<SchedulePreview> {
   requirePerm(ctx, "schedule.post");
-  const existing = await db.deductionScheduleRun.findUnique({ where: { month, ...orgScope(ctx) } });
+  const existing = await db.deductionScheduleRun.findFirst({ where: { month, ...orgScope(ctx) } });
   if (existing) throw new Error(`${month.toISOString().slice(0, 7)} has already been posted to payroll.`);
 
   const preview = await previewSchedule(ctx, month);

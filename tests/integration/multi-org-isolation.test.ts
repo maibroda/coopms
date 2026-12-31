@@ -11,6 +11,7 @@ import { createAccount, postJournalEntry, listAccounts, listJournalEntries } fro
 import { createApiKey, listApiKeys } from "@/lib/services/apiKeys";
 import { createStaffUser, listStaffUsers } from "@/lib/services/users";
 import { registerAsset, listAssets, type AssetAcquisitionInput } from "@/lib/services/assetAcquisitions";
+import { saveYearClose, getYearClose, type YearCloseInput } from "@/lib/services/financials";
 import { enterOrganizationContext } from "@/lib/auth/orgContext";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -401,6 +402,60 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
 
     await db.member.deleteMany({ where: { membershipNumber: "MULTIORG-SHARED-001" } });
     await db.account.deleteMany({ where: { code: "MULTIORG-SHARED-ACCT" } });
+  });
+
+  it("lets two organizations reuse the same FinancialYearClose.year and DeductionScheduleRun.month, but still rejects a duplicate within one org (rescoped business keys, multi-org Phase 1 Stage A batch 3)", async () => {
+    const yearCloseInput: Omit<YearCloseInput, "year"> = {
+      salesOfCommodities: 0,
+      purchasesOfCommodities: 0,
+      closingStock: 0,
+      landLoanBalance: 0,
+      landInterestIncome: 0,
+      landDepositBalance: 0,
+      otherLoanBalance: 0,
+      membersSpecialSavingsBalance: 0,
+    };
+    const closeA = await saveYearClose(ctxA, { year: 2095, ...yearCloseInput });
+    const closeB = await saveYearClose(ctxB, { year: 2095, ...yearCloseInput });
+    expect(closeA.organizationId).toBe(orgA.id);
+    expect(closeB.organizationId).toBe(orgB.id);
+    expect(closeA.year).toBe(2095);
+    expect(closeB.year).toBe(2095);
+
+    const fetchedA = await getYearClose(ctxA, 2095);
+    const fetchedB = await getYearClose(ctxB, 2095);
+    expect(fetchedA?.id).toBe(closeA.id);
+    expect(fetchedB?.id).toBe(closeB.id);
+
+    // saveYearClose has no duplicate-key guard of its own (it upserts in place, see financials.ts)
+    // — a second call for the same (org, year) must update orgA's own row, not create another.
+    const resavedA = await saveYearClose(ctxA, { year: 2095, ...yearCloseInput, closingStock: 500 });
+    expect(resavedA.id).toBe(closeA.id);
+    expect(resavedA.closingStock.toNumber()).toBe(500);
+    const closeBUntouched = await db.financialYearClose.findUniqueOrThrow({ where: { id: closeB.id } });
+    expect(closeBUntouched.closingStock.toNumber()).toBe(0);
+
+    // DeductionScheduleRun has no public creation path that's side-effect-free (postSchedule also
+    // posts ledger entries and updates loan balances) — go straight to the DB to prove the
+    // compound unique index itself is scoped per-org, same reasoning as the DividendClaim check
+    // in the batch 2 sub-test above.
+    const sharedMonth = new Date(Date.UTC(2095, 0, 1));
+    const runA = await db.deductionScheduleRun.create({
+      data: { month: sharedMonth, organizationId: orgA.id, postedById: ctxA.userId, memberCount: 0, totalSavings: 0, totalLoanRepayment: 0, totalDeduction: 0 },
+    });
+    const runB = await db.deductionScheduleRun.create({
+      data: { month: sharedMonth, organizationId: orgB.id, postedById: ctxB.userId, memberCount: 0, totalSavings: 0, totalLoanRepayment: 0, totalDeduction: 0 },
+    });
+    expect(runA.organizationId).toBe(orgA.id);
+    expect(runB.organizationId).toBe(orgB.id);
+    await expect(
+      db.deductionScheduleRun.create({
+        data: { month: sharedMonth, organizationId: orgA.id, postedById: ctxA.userId, memberCount: 0, totalSavings: 0, totalLoanRepayment: 0, totalDeduction: 0 },
+      }),
+    ).rejects.toThrow();
+
+    await db.deductionScheduleRun.deleteMany({ where: { month: sharedMonth } });
+    await db.financialYearClose.deleteMany({ where: { year: 2095 } });
   });
 
   it("scopes AssetAcquisition create/list to the caller's organization (explicit scoping in assetAcquisitions.ts)", async () => {

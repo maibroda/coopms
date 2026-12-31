@@ -141,10 +141,9 @@ enum OrganizationStatus {
 // scoped globally rather than per-organizationId, since rescoping them breaks every service/test
 // call site that looks them up by the bare business key (findUnique({where:{year}}) etc.) — are
 // being revisited ahead of a second real Organization being onboarded (multi-org Phase 1, Stage
-// A): Member.membershipNumber, Account.code, SurplusDeclaration.year, DividendClaim.claimReference,
-// and DividendAllocationScenario.key are now @@unique([organizationId, X]); the remaining two
-// (FinancialYearClose.year, DeductionScheduleRun.month) are still global pending their own
-// sub-batch.
+// A): all seven are now @@unique([organizationId, X]) — Member.membershipNumber, Account.code,
+// SurplusDeclaration.year, DividendClaim.claimReference, DividendAllocationScenario.key,
+// FinancialYearClose.year, and DeductionScheduleRun.month.
 // `organizationId` stays nullable everywhere (though fully backfilled — see the Phase 0 migrations)
 // for the same reason: making it required would force every `create()` call site across every
 // service and test file to start passing it, which is exactly the service-layer scoping work this
@@ -435,7 +434,9 @@ model DeductionScheduleRun {
   totalLoanRepayment Decimal  @db.Decimal(14, 2)
   totalDeduction     Decimal  @db.Decimal(14, 2)
 
-  @@unique([month])
+  // Scoped per-organization, not globally — see the Member.membershipNumber comment in the
+  // Organization model above for the NULL-handling caveat (multi-org Phase 1, Stage A).
+  @@unique([organizationId, month])
   @@index([organizationId])
 }
 
@@ -1035,7 +1036,9 @@ model FinancialYearClose {
   createdAt  DateTime                 @default(now())
   updatedAt  DateTime                 @updatedAt
 
-  @@unique([year])
+  // Scoped per-organization, not globally — see the Member.membershipNumber comment in the
+  // Organization model above for the NULL-handling caveat (multi-org Phase 1, Stage A).
+  @@unique([organizationId, year])
   @@index([organizationId])
   @@index([status])
 }
