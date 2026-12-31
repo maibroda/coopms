@@ -117,7 +117,7 @@ export async function importBalances(ctx: Ctx, fileName: string, buffer: Buffer,
       status = "FAILED";
       message = "Amount must be a non-negative number.";
     } else {
-      const member = await db.member.findUnique({ where: { membershipNumber, ...orgScope(ctx) } });
+      const member = await db.member.findFirst({ where: { membershipNumber, ...orgScope(ctx) } });
       if (!member) {
         status = "FAILED";
         message = `No member found with ID ${membershipNumber}.`;

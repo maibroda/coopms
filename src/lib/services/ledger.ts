@@ -50,12 +50,45 @@ const DEFAULT_ACCOUNTS: { code: string; name: string; type: AccountType }[] = [
 /** skipDuplicates (not a count-then-createMany check) so this is safe to call concurrently —
  * several test workers (or requests) calling this against an empty table at the same moment must
  * not race: without it, two callers can both see count === 0 and both attempt the same inserts,
- * and whichever loses hits a unique-constraint error on `code` instead of a clean no-op. */
+ * and whichever loses hits a unique-constraint error on `code` instead of a clean no-op. Only
+ * works as a dedup check when organizationId is a real value, though — Postgres treats two NULLs
+ * as distinct in the (organizationId, code) unique index (multi-org Phase 1, Stage A), so
+ * skipDuplicates can never recognize an existing NULL-org row as a duplicate. The no-org branch
+ * below (legacy/test-only ctx — every real caller today has a real ctx.organizationId) falls back
+ * to a per-code find-then-create instead, accepting a small race under concurrent unscoped
+ * callers that the organizationId branch above doesn't have. */
 async function ensureDefaultAccounts(ctx?: Ctx) {
-  await db.account.createMany({
-    data: DEFAULT_ACCOUNTS.map((a) => ({ ...a, ...orgScope(ctx) })),
-    skipDuplicates: true,
-  });
+  if (ctx?.organizationId) {
+    const organizationId = ctx.organizationId;
+    await db.account.createMany({
+      data: DEFAULT_ACCOUNTS.map((a) => ({ ...a, organizationId })),
+      skipDuplicates: true,
+    });
+  } else {
+    for (const a of DEFAULT_ACCOUNTS) {
+      const existing = await db.account.findFirst({ where: { code: a.code, organizationId: null } });
+      if (!existing) await db.account.create({ data: { ...a } });
+    }
+  }
+}
+
+/** Upsert a well-known account by code, scoped to ctx.organizationId when set. Prisma's generated
+ * compound-unique input for (organizationId, code) requires a non-null organizationId, so an
+ * unscoped caller (no ctx.organizationId — e.g. a background sweep's SYSTEM_CTX) falls back to a
+ * plain find-then-create instead of a true upsert; harmless in practice since every current
+ * caller of ensureFixedAssetAccounts/ensureAssetAcquisitionAccounts already has a real org ctx. */
+async function upsertAccountByCode(tx: DbOrTx, a: { code: string; name: string; type: AccountType }, ctx?: Ctx) {
+  const organizationId = ctx?.organizationId;
+  if (organizationId) {
+    await tx.account.upsert({
+      where: { organizationId_code: { organizationId, code: a.code } },
+      create: { ...a, organizationId },
+      update: {},
+    });
+  } else {
+    const existing = await tx.account.findFirst({ where: { code: a.code, organizationId: null } });
+    if (!existing) await tx.account.create({ data: { ...a } });
+  }
 }
 
 // Account codes the fixed-asset register posts to (acquisition, disposal, annual depreciation) —
@@ -98,7 +131,7 @@ const FIXED_ASSET_ACCOUNTS: { code: string; name: string; type: AccountType }[] 
 export async function ensureFixedAssetAccounts(tx: DbOrTx = db, ctx?: Ctx) {
   await ensureDefaultAccounts(ctx);
   for (const a of FIXED_ASSET_ACCOUNTS) {
-    await tx.account.upsert({ where: { code: a.code }, create: { ...a, ...orgScope(ctx) }, update: {} });
+    await upsertAccountByCode(tx, a, ctx);
   }
 }
 
@@ -115,7 +148,7 @@ const ASSET_ACQUISITION_ACCOUNTS: { code: string; name: string; type: AccountTyp
 export async function ensureAssetAcquisitionAccounts(tx: DbOrTx = db, ctx?: Ctx) {
   await ensureDefaultAccounts(ctx);
   for (const a of ASSET_ACQUISITION_ACCOUNTS) {
-    await tx.account.upsert({ where: { code: a.code }, create: { ...a, ...orgScope(ctx) }, update: {} });
+    await upsertAccountByCode(tx, a, ctx);
   }
 }
 

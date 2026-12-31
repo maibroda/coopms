@@ -30,7 +30,7 @@ describe("Asset acquisitions — approval workflow and ledger integration", () =
     const treasurer = await createUser({ email: "aa-test-treasurer@test.local", password: "Password123!", name: "AA Test Treasurer", role: "TREASURER" });
     treasurerCtx = { userId: treasurer.id, role: "TREASURER", name: treasurer.name, email: treasurer.email };
 
-    bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
+    bankAccountId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
   });
 
   afterAll(async () => {
@@ -78,7 +78,7 @@ describe("Asset acquisitions — approval workflow and ledger integration", () =
     expect(totalDebit).toBe(totalCredit);
     expect(totalDebit).toBe(8_200_000); // cost + expenses
 
-    const propertyAccount = await db.account.findUniqueOrThrow({ where: { code: PROPERTY_HELD_FOR_SALE_CODE } });
+    const propertyAccount = await db.account.findFirstOrThrow({ where: { code: PROPERTY_HELD_FOR_SALE_CODE } });
     expect(Number(entry.lines.find((l) => l.accountId === propertyAccount.id)?.debit)).toBe(8_200_000);
     expect(Number(entry.lines.find((l) => l.accountId === bankAccountId)?.credit)).toBe(8_200_000);
   });

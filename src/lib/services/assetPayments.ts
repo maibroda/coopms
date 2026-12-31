@@ -28,8 +28,8 @@ function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> 
   return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
 }
 
-async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
-  const account = await tx.account.findUniqueOrThrow({ where: { code } });
+async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string, ctx: Ctx): Promise<string> {
+  const account = await tx.account.findFirstOrThrow({ where: { code, ...orgScope(ctx) } });
   return account.id;
 }
 
@@ -117,11 +117,11 @@ export async function generateInstalmentSchedule(ctx: Ctx, allocationId: string,
 
   return db.$transaction(async (tx) => {
     await ensureAssetAcquisitionAccounts(tx, ctx);
-    const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
-    const propertyId = await accountIdByCode(tx, PROPERTY_HELD_FOR_SALE_CODE);
-    const gainId = await accountIdByCode(tx, ASSET_SALE_GAIN_CODE);
-    const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE);
-    const adminIncomeId = await accountIdByCode(tx, ASSET_ADMIN_CHARGE_INCOME_CODE);
+    const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE, ctx);
+    const propertyId = await accountIdByCode(tx, PROPERTY_HELD_FOR_SALE_CODE, ctx);
+    const gainId = await accountIdByCode(tx, ASSET_SALE_GAIN_CODE, ctx);
+    const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE, ctx);
+    const adminIncomeId = await accountIdByCode(tx, ASSET_ADMIN_CHARGE_INCOME_CODE, ctx);
 
     const gain = round2(sellingPrice - costBasis);
     const lines: JournalEntryLineInput[] = [
@@ -227,8 +227,8 @@ async function applyLatePenaltyIfDue(
   });
 
   await ensureAssetAcquisitionAccounts(tx, ctx);
-  const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
-  const penaltyIncomeId = await accountIdByCode(tx, ASSET_LATE_PENALTY_INCOME_CODE);
+  const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE, ctx);
+  const penaltyIncomeId = await accountIdByCode(tx, ASSET_LATE_PENALTY_INCOME_CODE, ctx);
   await postJournalEntry(
     ctx,
     {
@@ -328,7 +328,7 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
     const balanceAfter = round2(effectiveOutstanding - applied - discountApplied);
 
     await ensureAssetAcquisitionAccounts(tx, ctx);
-    const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
+    const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE, ctx);
     const entryLines: JournalEntryLineInput[] = [{ accountId: input.destinationAccountId, debit: applied, credit: 0 }, { accountId: receivableId, debit: 0, credit: applied }];
     const entry = await postJournalEntry(
       ctx,
@@ -337,7 +337,7 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
     );
 
     if (discountApplied > 0) {
-      const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE);
+      const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE, ctx);
       await postJournalEntry(
         ctx,
         {
@@ -576,8 +576,8 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
     const interestDelta = round2(newTotalInterest - remainingOldInterest);
     if (interestDelta !== 0) {
       await ensureAssetAcquisitionAccounts(tx, ctx);
-      const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
-      const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE);
+      const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE, ctx);
+      const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE, ctx);
       const memo = `Restructuring interest adjustment — allocation ${allocationId}`;
       await postJournalEntry(
         ctx,

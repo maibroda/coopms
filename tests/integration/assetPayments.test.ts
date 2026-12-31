@@ -96,7 +96,7 @@ describe("Asset instalment payments — schedule generation and collection", () 
     const treasurer = await createUser({ email: "ay-test-treasurer@test.local", password: "Password123!", name: "AY Test Treasurer", role: "TREASURER" });
     treasurerCtx = { userId: treasurer.id, role: "TREASURER", name: treasurer.name, email: treasurer.email };
     await setSettings();
-    bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
+    bankAccountId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
   });
 
   afterAll(async () => {

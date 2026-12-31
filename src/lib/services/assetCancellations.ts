@@ -33,8 +33,8 @@ function assertCanReview(ctx: Ctx, requestedById: string) {
   }
 }
 
-async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
-  const account = await tx.account.findUniqueOrThrow({ where: { code } });
+async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string, ctx: Ctx): Promise<string> {
+  const account = await tx.account.findFirstOrThrow({ where: { code, ...orgScope(ctx) } });
   return account.id;
 }
 
@@ -154,8 +154,8 @@ export async function approveAssetCancellation(ctx: Ctx, id: string, input: Appr
     let fixupEntry = null;
     if (netCollected > 0) {
       await ensureAssetAcquisitionAccounts(tx, ctx);
-      const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
-      const forfeitIncomeId = await accountIdByCode(tx, ASSET_CANCELLATION_FEE_INCOME_CODE);
+      const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE, ctx);
+      const forfeitIncomeId = await accountIdByCode(tx, ASSET_CANCELLATION_FEE_INCOME_CODE, ctx);
       const lines: JournalEntryLineInput[] = [
         { accountId: receivableId, debit: netCollected, credit: 0 },
         ...(input.refundAmount > 0 ? [{ accountId: input.refundAccountId!, debit: 0, credit: input.refundAmount }] : []),

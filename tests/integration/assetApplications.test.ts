@@ -90,7 +90,7 @@ describe("Asset applications and allocations — eligibility, review, joint owne
       cancellationChargePercent: 0,
     });
 
-    bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
+    bankAccountId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
   });
 
   afterAll(async () => {

@@ -274,7 +274,7 @@ describe("Financial statements — HALOGEN FY2025 regression", () => {
   // APPROVED year close at this point, confirming reports still compute live over it.
   it("a fixed asset's depreciation flows into Profit or Loss, Financial Position and the Trial Balance", async () => {
     await ensureFixedAssetAccounts();
-    const ledgerBankAccount = await db.account.findUniqueOrThrow({ where: { code: "1010" } });
+    const ledgerBankAccount = await db.account.findFirstOrThrow({ where: { code: "1010" } });
     const asset = await createFixedAsset(adminCtx, {
       label: "Office generator",
       acquisitionDate: new Date("2025-01-01"),

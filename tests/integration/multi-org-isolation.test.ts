@@ -116,6 +116,15 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.account.deleteMany({ where: { code: { in: ["MULTIORG-TEST-A", "MULTIORG-TEST-B"] } } });
     await db.member.deleteMany({ where: { membershipNumber: { startsWith: "MULTIORG-" } } });
     await db.user.deleteMany({ where: { email: { contains: "multiorg-" } } });
+    // The AssetAcquisition sub-test's registerAsset(ctxA/ctxB, ...) seeds the shared
+    // DEFAULT_ACCOUNTS/ASSET_ACQUISITION_ACCOUNTS chart of accounts scoped to orgA/orgB as a side
+    // effect (ensureAssetAcquisitionAccounts/ensureDefaultAccounts in ledger.ts) — Account has no
+    // real FK to Organization (plain indexed column, per the schema's own comment), so deleting
+    // the orgs below wouldn't cascade-clean these; delete them explicitly instead, or every run
+    // of this suite leaves another org's worth of orphaned "1010"-etc. accounts behind.
+    const orgScopedAccounts = await db.account.findMany({ where: { organizationId: { in: [orgA.id, orgB.id] } } });
+    await db.journalEntryLine.deleteMany({ where: { accountId: { in: orgScopedAccounts.map((a) => a.id) } } });
+    await db.account.deleteMany({ where: { organizationId: { in: [orgA.id, orgB.id] } } });
     await db.organization.deleteMany({ where: { id: { in: [orgA.id, orgB.id] } } });
     await db.$disconnect();
   });
@@ -241,8 +250,9 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
   });
 
   it("scopes Account/JournalEntry create/list to the caller's organization (explicit scoping in ledger.ts)", async () => {
-    // Account.code is a global unique business key (same PR A simplification as
-    // DividendAllocationScenario.key above), so each org needs its own uniquely-coded account.
+    // Account.code is now unique per-organization (multi-org Phase 1, Stage A) rather than
+    // globally — still giving each org its own uniquely-coded account here, since this test is
+    // about list/read scoping, not business-key reuse (see the dedicated sub-test below for that).
     const accountA = await createAccount(ctxA, { code: "MULTIORG-TEST-A", name: "Multiorg Test A Cash", type: "ASSET" });
     const accountB = await createAccount(ctxB, { code: "MULTIORG-TEST-B", name: "Multiorg Test B Cash", type: "ASSET" });
 
@@ -297,9 +307,32 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.account.deleteMany({ where: { code: { in: ["MULTIORG-TEST-A", "MULTIORG-TEST-B"] } } });
   });
 
+  it("lets two organizations reuse the same Member.membershipNumber/Account.code, but still rejects a duplicate within one org (rescoped business keys, multi-org Phase 1 Stage A)", async () => {
+    const memberA = await createMember(ctxA, memberInput("MULTIORG-SHARED-001", "Org A Shared Member"));
+    const memberB = await createMember(ctxB, memberInput("MULTIORG-SHARED-001", "Org B Shared Member"));
+    expect(memberA.organizationId).toBe(orgA.id);
+    expect(memberB.organizationId).toBe(orgB.id);
+    expect(memberA.membershipNumber).toBe("MULTIORG-SHARED-001");
+    expect(memberB.membershipNumber).toBe("MULTIORG-SHARED-001");
+
+    await expect(createMember(ctxA, memberInput("MULTIORG-SHARED-001", "Org A Duplicate Member"))).rejects.toThrow(/already in use/);
+
+    const accountA = await createAccount(ctxA, { code: "MULTIORG-SHARED-ACCT", name: "Org A Shared Account", type: "ASSET" });
+    const accountB = await createAccount(ctxB, { code: "MULTIORG-SHARED-ACCT", name: "Org B Shared Account", type: "ASSET" });
+    expect(accountA.organizationId).toBe(orgA.id);
+    expect(accountB.organizationId).toBe(orgB.id);
+    expect(accountA.code).toBe("MULTIORG-SHARED-ACCT");
+    expect(accountB.code).toBe("MULTIORG-SHARED-ACCT");
+
+    await expect(createAccount(ctxA, { code: "MULTIORG-SHARED-ACCT", name: "Org A Duplicate Account", type: "ASSET" })).rejects.toThrow();
+
+    await db.member.deleteMany({ where: { membershipNumber: "MULTIORG-SHARED-001" } });
+    await db.account.deleteMany({ where: { code: "MULTIORG-SHARED-ACCT" } });
+  });
+
   it("scopes AssetAcquisition create/list to the caller's organization (explicit scoping in assetAcquisitions.ts)", async () => {
-    // Each org gets its own funding-source Account, same reasoning as the ledger sub-test above
-    // (Account.code is a global unique business key).
+    // Each org gets its own funding-source Account — not required anymore (Account.code is
+    // per-org now), but keeps this test's fixtures independent of the one above.
     const fundingAccountA = await createAccount(ctxA, { code: "MULTIORG-ASSET-A", name: "Multiorg Asset Test A Bank", type: "ASSET" });
     const fundingAccountB = await createAccount(ctxB, { code: "MULTIORG-ASSET-B", name: "Multiorg Asset Test B Bank", type: "ASSET" });
 

@@ -37,9 +37,9 @@ export function composeFullName(firstName: string, middleName: string | null | u
   return [firstName, middleName, lastName].filter((p) => p && p.trim()).join(" ");
 }
 
-async function nextMembershipNumber(): Promise<string> {
+async function nextMembershipNumber(ctx: Ctx): Promise<string> {
   const last = await db.member.findFirst({
-    where: { membershipNumber: { startsWith: "MEM-" } },
+    where: { membershipNumber: { startsWith: "MEM-" }, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) },
     orderBy: { membershipNumber: "desc" },
     select: { membershipNumber: true },
   });
@@ -54,8 +54,10 @@ function requirePerm(ctx: Ctx, perm: "member.view" | "member.manage") {
 
 export async function createMember(ctx: Ctx, input: MemberInput) {
   requirePerm(ctx, "member.manage");
-  const membershipNumber = input.membershipNumber?.trim() || (await nextMembershipNumber());
-  const existing = await db.member.findUnique({ where: { membershipNumber } });
+  const membershipNumber = input.membershipNumber?.trim() || (await nextMembershipNumber(ctx));
+  const existing = await db.member.findFirst({
+    where: { membershipNumber, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) },
+  });
   if (existing) throw new Error(`Membership number ${membershipNumber} is already in use.`);
 
   const member = await db.member.create({
