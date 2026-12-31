@@ -80,7 +80,7 @@ describe("Fixed asset register service", () => {
     memberCtx = { userId: member.id, role: "MEMBER", name: member.name, email: member.email };
 
     await ensureFixedAssetAccounts();
-    const bank = await db.account.findUniqueOrThrow({ where: { code: "1010" } });
+    const bank = await db.account.findFirstOrThrow({ where: { code: "1010" } });
     bankAccountId = bank.id;
   });
 

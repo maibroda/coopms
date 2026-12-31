@@ -27,8 +27,8 @@ function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<str
   return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
 }
 
-export async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
-  const account = await tx.account.findUniqueOrThrow({ where: { code } });
+export async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string, ctx: Ctx | undefined): Promise<string> {
+  const account = await tx.account.findFirstOrThrow({ where: { code, ...orgScope(ctx) } });
   return account.id;
 }
 
@@ -185,7 +185,7 @@ export async function createFixedAssetInTx(tx: Prisma.TransactionClient, ctx: Ct
     },
   });
 
-  const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE);
+  const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE, ctx);
   // Posted dated today, not at the (possibly backdated/already-locked) acquisition date — the
   // ledger entry records when the bookkeeping actually happened, same reasoning as never locking
   // creation above. The true acquisition date is in the memo and on the asset record itself.
@@ -251,7 +251,7 @@ export async function updateFixedAsset(ctx: Ctx, id: string, input: FixedAssetIn
       await voidJournalEntry(ctx, existing.acquisitionJournalEntryId, "Asset figures corrected", tx);
     }
 
-    const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE);
+    const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE, ctx);
     const cost = round2(input.cost);
     const entry = await postJournalEntry(
       ctx,
@@ -338,9 +338,9 @@ export async function disposeFixedAsset(ctx: Ctx, id: string, input: DisposeFixe
     const proceedsAccount = await tx.account.findUnique({ where: { id: input.proceedsAccountId, ...orgScope(ctx) } });
     if (!proceedsAccount || !proceedsAccount.isActive) throw new Error("The selected proceeds account could not be found or is inactive.");
 
-    const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE);
-    const accumDepAccountId = await accountIdByCode(tx, ACCUMULATED_DEPRECIATION_CODE);
-    const gainLossAccountId = await accountIdByCode(tx, DISPOSAL_GAIN_LOSS_CODE);
+    const fixedAssetAccountId = await accountIdByCode(tx, FIXED_ASSET_ACCOUNT_CODE, ctx);
+    const accumDepAccountId = await accountIdByCode(tx, ACCUMULATED_DEPRECIATION_CODE, ctx);
+    const gainLossAccountId = await accountIdByCode(tx, DISPOSAL_GAIN_LOSS_CODE, ctx);
 
     const lines = [
       { accountId: input.proceedsAccountId, debit: proceeds, credit: 0 },

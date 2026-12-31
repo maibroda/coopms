@@ -108,7 +108,7 @@ describe("Asset ownership lifecycle — auto stages independent of an explicit, 
     const secretary = await createUser({ email: "ay-ownership-test-secretary@test.local", password: "Password123!", name: "AY Ownership Test Secretary", role: "SECRETARY" });
     secretaryCtx = { userId: secretary.id, role: "SECRETARY", name: secretary.name, email: secretary.email };
     await setSettings();
-    bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
+    bankAccountId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
   });
 
   afterAll(async () => {

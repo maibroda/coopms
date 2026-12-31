@@ -66,7 +66,11 @@ export async function activateMemberAccount(input: { membershipNumber: string; e
     throw new Error(`Too many attempts. Try again in ${Math.ceil((limit.retryAfterSeconds ?? 60) / 60)} minute(s), or contact your Treasurer.`);
   }
 
-  const member = await db.member.findUnique({ where: { membershipNumber }, include: { user: true } });
+  // Pre-auth flow — no org context yet to scope by. membershipNumber is only unique within an
+  // organization (multi-org Phase 1, Stage A), so this matches whichever org's member comes
+  // first if two orgs ever reuse the same number; a real fix needs an org-selection step on
+  // signup, not yet built. Harmless today — exactly one Organization exists.
+  const member = await db.member.findFirst({ where: { membershipNumber }, include: { user: true } });
   if (!member || !member.email || member.email.trim().toLowerCase() !== email) {
     throw new Error("No membership found matching that membership number and email. Contact your Treasurer.");
   }

@@ -137,12 +137,14 @@ enum OrganizationStatus {
 // back here; every other tenant-owned model below carries a plain indexed `organizationId`
 // column instead, scoped by application code and by the Prisma Client Extension safety net in
 // lib/db.ts — adding 30+ reverse-relation array fields here for every one of them would be pure
-// boilerplate with no behavioral benefit. A handful of business-key uniques (Member.membershipNumber,
-// SurplusDeclaration.year, FinancialYearClose.year, DeductionScheduleRun.month, Account.code,
-// DividendClaim.claimReference, DividendAllocationScenario.key) are deliberately left scoped
-// globally rather than per-organizationId for now — rescoping them breaks every service/test call
-// site that still looks them up by the bare business key (findUnique({where:{year}}) etc.), which
-// is PR B/C-sized work, not PR A's. Must be revisited before a second real Organization is onboarded.
+// boilerplate with no behavioral benefit. A handful of business-key uniques — originally left
+// scoped globally rather than per-organizationId, since rescoping them breaks every service/test
+// call site that looks them up by the bare business key (findUnique({where:{year}}) etc.) — are
+// being revisited ahead of a second real Organization being onboarded (multi-org Phase 1, Stage
+// A): Member.membershipNumber and Account.code are now @@unique([organizationId, X]); the
+// remaining five (SurplusDeclaration.year, FinancialYearClose.year, DeductionScheduleRun.month,
+// DividendClaim.claimReference, DividendAllocationScenario.key) are still global pending their own
+// sub-batches.
 // `organizationId` stays nullable everywhere (though fully backfilled — see the Phase 0 migrations)
 // for the same reason: making it required would force every `create()` call site across every
 // service and test file to start passing it, which is exactly the service-layer scoping work this
@@ -232,7 +234,12 @@ model Member {
   assetApplications         AssetApplication[]
   assetAllocationOwnerships AssetAllocationOwner[]
 
-  @@unique([membershipNumber])
+  // Scoped per-organization, not globally, since multiple co-ops each number their own
+  // membership independently (multi-org Phase 1, Stage A). Postgres treats two NULLs as
+  // distinct in a unique index, so this isn't a safety net for a row that somehow lands
+  // without an organizationId — acceptable since every existing row was already backfilled
+  // to a real org id (PR #17).
+  @@unique([organizationId, membershipNumber])
   @@index([organizationId])
   @@index([status])
   @@index([region])
@@ -1147,7 +1154,9 @@ model Account {
   assetPaymentDestinations    AssetPayment[]      @relation("AssetPaymentDestination")
   assetCancellationRefunds    AssetCancellation[] @relation("AssetCancellationRefundAccount")
 
-  @@unique([code])
+  // Scoped per-organization, not globally — see the Member.membershipNumber comment above for
+  // the NULL-handling caveat (multi-org Phase 1, Stage A).
+  @@unique([organizationId, code])
   @@index([organizationId])
   @@index([type])
 }

@@ -225,8 +225,8 @@ export async function approveYearClose(ctx: Ctx, year: number) {
     if (fixedAssets.totalDepreciationChargeThisYear > 0) {
       await ensureFixedAssetAccounts(undefined, ctx);
       const [depreciationExpense, accumulatedDepreciation] = await Promise.all([
-        db.account.findUniqueOrThrow({ where: { code: DEPRECIATION_EXPENSE_CODE, ...orgScope(ctx) } }),
-        db.account.findUniqueOrThrow({ where: { code: ACCUMULATED_DEPRECIATION_CODE, ...orgScope(ctx) } }),
+        db.account.findFirstOrThrow({ where: { code: DEPRECIATION_EXPENSE_CODE, ...orgScope(ctx) } }),
+        db.account.findFirstOrThrow({ where: { code: ACCUMULATED_DEPRECIATION_CODE, ...orgScope(ctx) } }),
       ]);
       await postJournalEntry(ctx, {
         entryDate: new Date(Date.UTC(year, 11, 31)),

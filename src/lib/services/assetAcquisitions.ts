@@ -14,8 +14,8 @@ function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> 
   return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
 }
 
-async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
-  const account = await tx.account.findUniqueOrThrow({ where: { code } });
+async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string, ctx: Ctx): Promise<string> {
+  const account = await tx.account.findFirstOrThrow({ where: { code, ...orgScope(ctx) } });
   return account.id;
 }
 
@@ -170,7 +170,7 @@ export async function approveAcquisition(ctx: Ctx, id: string) {
     await ensureAssetAcquisitionAccounts(tx, ctx);
     await validateFundingSource(tx, existing.fundingSourceAccountId!, existing.fundingSourceNote);
 
-    const propertyAccountId = await accountIdByCode(tx, PROPERTY_HELD_FOR_SALE_CODE);
+    const propertyAccountId = await accountIdByCode(tx, PROPERTY_HELD_FOR_SALE_CODE, ctx);
     const totalCost = round2(num(existing.acquisitionCost) + num(existing.acquisitionExpenses));
     const entry = await postJournalEntry(
       ctx,

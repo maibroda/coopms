@@ -38,8 +38,8 @@ describe("Fixed asset register — ledger integration", () => {
     treasurerCtx = { userId: treasurer.id, role: "TREASURER", name: treasurer.name, email: treasurer.email };
 
     await ensureFixedAssetAccounts();
-    bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
-    suspenseAccountId = (await db.account.findUniqueOrThrow({ where: { code: SUSPENSE_ACCOUNT_CODE } })).id;
+    bankAccountId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
+    suspenseAccountId = (await db.account.findFirstOrThrow({ where: { code: SUSPENSE_ACCOUNT_CODE } })).id;
   });
 
   afterAll(async () => {

@@ -10,7 +10,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ memb
   if (denied) return denied;
 
   const { membershipNumber } = await params;
-  const member = await db.member.findUnique({ where: { membershipNumber } });
+  // No ctx here — this route's scoping comes entirely from the AsyncLocalStorage org context
+  // requireApiKey() already entered (lib/db.ts's Prisma extension injects it at query time).
+  // membershipNumber is only unique within an org (multi-org Phase 1, Stage A), so findFirst
+  // relies on that injected scope rather than a bare unique lookup.
+  const member = await db.member.findFirst({ where: { membershipNumber } });
   if (!member) return NextResponse.json({ error: "Member not found." }, { status: 404 });
 
   const ledger = await memberLedger(member.id);

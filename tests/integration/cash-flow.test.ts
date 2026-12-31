@@ -119,7 +119,7 @@ describe("Cash Flow Statement", () => {
     // A fixed asset acquired this year: cost 120,000, straight-line over 4 years, so a full
     // year's depreciation (30,000) is charged — the investing outflow and the non-cash add-back.
     await ensureFixedAssetAccounts();
-    bankAccountLedgerId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
+    bankAccountLedgerId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
     await createFixedAsset(adminCtx, {
       label: "CF test asset",
       acquisitionDate: new Date(`${YEAR}-01-01`),

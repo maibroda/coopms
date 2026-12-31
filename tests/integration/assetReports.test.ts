@@ -84,7 +84,7 @@ describe("Asset acquisition reports — summary, member purchase, collection, al
     const treasurer = await createUser({ email: "ay-report-test-treasurer@test.local", password: "Password123!", name: "AY Report Test Treasurer", role: "TREASURER" });
     treasurerCtx = { userId: treasurer.id, role: "TREASURER", name: treasurer.name, email: treasurer.email };
     await updateAssetPurchaseSettings(adminCtx, baseSettings);
-    bankAccountId = (await db.account.findUniqueOrThrow({ where: { code: "1010" } })).id;
+    bankAccountId = (await db.account.findFirstOrThrow({ where: { code: "1010" } })).id;
 
     const asset = await registerAsset(treasurerCtx, {
       title: "AY Report Test Asset",
