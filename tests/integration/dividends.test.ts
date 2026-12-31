@@ -115,7 +115,7 @@ describe("Dividend declaration — 60:40 savings/loan-repayment split", () => {
   });
 
   it("splits the dividend pool 60:40 via the default SAVINGS/LOAN_REPAYMENT scenarios and matches the cooperative's own worked example exactly", async () => {
-    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2026 }, include: { scenarioSnapshots: true } });
+    const d = await db.surplusDeclaration.findFirstOrThrow({ where: { year: 2026 }, include: { scenarioSnapshots: true } });
     const savingsSnapshot = d.scenarioSnapshots.find((s) => s.scenarioKey === "SAVINGS")!;
     const repaymentSnapshot = d.scenarioSnapshots.find((s) => s.scenarioKey === "LOAN_REPAYMENT")!;
     expect(Number(savingsSnapshot.poolAmount)).toBe(600000);
@@ -165,7 +165,7 @@ describe("Dividend declaration — 60:40 savings/loan-repayment split", () => {
     const draftYears = (await getMyDividendHistory(memberACtx)).map((h) => h.declaration.year);
     expect(draftYears).not.toContain(2026); // 2026 is still DRAFT — not shown to the member
 
-    const d2026 = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2026 } });
+    const d2026 = await db.surplusDeclaration.findFirstOrThrow({ where: { year: 2026 } });
     await approveDeclaration(adminCtx, d2026.id, { claimDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
     const afterApproval = (await getMyDividendHistory(memberACtx)).map((h) => h.declaration.year);
     expect(afterApproval).toContain(2026);

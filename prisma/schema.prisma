@@ -141,10 +141,10 @@ enum OrganizationStatus {
 // scoped globally rather than per-organizationId, since rescoping them breaks every service/test
 // call site that looks them up by the bare business key (findUnique({where:{year}}) etc.) — are
 // being revisited ahead of a second real Organization being onboarded (multi-org Phase 1, Stage
-// A): Member.membershipNumber and Account.code are now @@unique([organizationId, X]); the
-// remaining five (SurplusDeclaration.year, FinancialYearClose.year, DeductionScheduleRun.month,
-// DividendClaim.claimReference, DividendAllocationScenario.key) are still global pending their own
-// sub-batches.
+// A): Member.membershipNumber, Account.code, SurplusDeclaration.year, DividendClaim.claimReference,
+// and DividendAllocationScenario.key are now @@unique([organizationId, X]); the remaining two
+// (FinancialYearClose.year, DeductionScheduleRun.month) are still global pending their own
+// sub-batch.
 // `organizationId` stays nullable everywhere (though fully backfilled — see the Phase 0 migrations)
 // for the same reason: making it required would force every `create()` call site across every
 // service and test file to start passing it, which is exactly the service-layer scoping work this
@@ -680,7 +680,9 @@ model SurplusDeclaration {
   scenarioSnapshots DividendScenarioSnapshot[]
   claims            DividendClaim[]
 
-  @@unique([year])
+  // Scoped per-organization, not globally — see the Member.membershipNumber comment in the
+  // Organization model above for the NULL-handling caveat (multi-org Phase 1, Stage A).
+  @@unique([organizationId, year])
   @@index([organizationId])
   @@index([status])
 }
@@ -760,7 +762,9 @@ model DividendAllocationScenario {
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
 
-  @@unique([key])
+  // Scoped per-organization, not globally — see the Member.membershipNumber comment in the
+  // Organization model above for the NULL-handling caveat (multi-org Phase 1, Stage A).
+  @@unique([organizationId, key])
   @@index([organizationId])
   @@index([isActive])
 }
@@ -889,7 +893,9 @@ model DividendClaim {
   updatedAt              DateTime               @updatedAt
 
   @@unique([declarationId, memberId])
-  @@unique([claimReference])
+  // Scoped per-organization, not globally — see the Member.membershipNumber comment in the
+  // Organization model above for the NULL-handling caveat (multi-org Phase 1, Stage A).
+  @@unique([organizationId, claimReference])
   @@index([declarationId])
   @@index([memberId])
   @@index([status])

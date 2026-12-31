@@ -297,7 +297,7 @@ describe("Flexible dividend allocation — validation, Share Capital basis, and 
   });
 
   it("keeps an approved declaration's scenario snapshot unchanged even after the live scenario configuration is edited afterward", async () => {
-    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2090 } });
+    const d = await db.surplusDeclaration.findFirstOrThrow({ where: { year: 2090 } });
     await approveDeclaration(adminCtx, d.id, { claimDeadline: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
     const snapshotBefore = await db.dividendScenarioSnapshot.findFirstOrThrow({ where: { declarationId: d.id, scenarioKey: "TEST_FLEX_SHARE_CAPITAL" } });
     expect(Number(snapshotBefore.percentage)).toBe(0.4);

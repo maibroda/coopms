@@ -156,7 +156,7 @@ describe("Dividend claims, payments and expiry", () => {
   });
 
   it("blocks approval for payment until bank details are verified", async () => {
-    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2030 } });
+    const d = await db.surplusDeclaration.findFirstOrThrow({ where: { year: 2030 } });
     const result = await listClaims(adminCtx, d.id, { page: 1, pageSize: 25 });
     const bankClaim = result.items.find((c) => c.memberId === memberAId)!;
 
@@ -168,7 +168,7 @@ describe("Dividend claims, payments and expiry", () => {
   });
 
   it("treasurer can approve-for-payment and mark a bank claim paid; reconciliation ties out", async () => {
-    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2030 } });
+    const d = await db.surplusDeclaration.findFirstOrThrow({ where: { year: 2030 } });
     const result = await listClaims(adminCtx, d.id, { page: 1, pageSize: 25 });
     const bankClaim = result.items.find((c) => c.memberId === memberAId)!;
     await approveForPayment(adminCtx, bankClaim.id);
@@ -392,7 +392,7 @@ describe("Dividend claims, payments and expiry", () => {
   });
 
   it("refuses to cancel a claim once it has been paid", async () => {
-    const d = await db.surplusDeclaration.findUniqueOrThrow({ where: { year: 2030 } });
+    const d = await db.surplusDeclaration.findFirstOrThrow({ where: { year: 2030 } });
     const result = await listClaims(adminCtx, d.id, { page: 1, pageSize: 25 });
     const paidClaim = result.items.find((c) => c.memberId === memberAId)!;
     expect(paidClaim.status).toBe("PAID");

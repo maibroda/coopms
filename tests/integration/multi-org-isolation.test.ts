@@ -201,10 +201,9 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
   });
 
   it("scopes SurplusDeclaration create/list to the caller's organization (explicit scoping in dividends.ts)", async () => {
-    // Each org needs its own 100%-of-the-pool scenario first — DividendAllocationScenario.key is
-    // a global unique business key (PR A's documented simplification), so a freshly created test
-    // org starts with none of its own; the pre-existing SAVINGS/LOAN_REPAYMENT defaults belong to
-    // whichever org they were backfilled to, not to orgA/orgB.
+    // Each org needs its own 100%-of-the-pool scenario first — a freshly created test org starts
+    // with none of its own; the pre-existing SAVINGS/LOAN_REPAYMENT defaults belong to whichever
+    // org they were backfilled to, not to orgA/orgB.
     await createScenario(ctxA, {
       key: "MULTIORG_TEST_A",
       label: "Multiorg Test A",
@@ -247,6 +246,80 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
     await db.surplusDeclaration.deleteMany({ where: { year: { in: [2097, 2098] } } });
     await db.dividendAllocationScenario.deleteMany({ where: { key: { in: ["MULTIORG_TEST_A", "MULTIORG_TEST_B"] } } });
+  });
+
+  it("lets two organizations reuse the same SurplusDeclaration.year, DividendAllocationScenario.key, and DividendClaim.claimReference, but still rejects a duplicate within one org (rescoped business keys, multi-org Phase 1 Stage A batch 2)", async () => {
+    const scenarioA = await createScenario(ctxA, {
+      key: "MULTIORG-SHARED-SCENARIO",
+      label: "Shared Scenario A",
+      percentage: 1,
+      calculationBasis: "SAVINGS_TOTAL",
+      inactiveMemberTreatment: "EXCLUDE",
+      newJoinerTreatment: "PRORATE",
+    });
+    const scenarioB = await createScenario(ctxB, {
+      key: "MULTIORG-SHARED-SCENARIO",
+      label: "Shared Scenario B",
+      percentage: 1,
+      calculationBasis: "SAVINGS_TOTAL",
+      inactiveMemberTreatment: "EXCLUDE",
+      newJoinerTreatment: "PRORATE",
+    });
+    expect(scenarioA.organizationId).toBe(orgA.id);
+    expect(scenarioB.organizationId).toBe(orgB.id);
+    expect(scenarioA.key).toBe("MULTIORG-SHARED-SCENARIO");
+    expect(scenarioB.key).toBe("MULTIORG-SHARED-SCENARIO");
+    // createScenario has no duplicate-key guard of its own (unlike createMember/createAccount) —
+    // it relies entirely on the DB's compound unique index, so assert that directly.
+    await expect(
+      db.dividendAllocationScenario.create({
+        data: { key: "MULTIORG-SHARED-SCENARIO", label: "Duplicate", percentage: 1, calculationBasis: "SAVINGS_TOTAL", organizationId: orgA.id },
+      }),
+    ).rejects.toThrow();
+
+    const declarationA = await declareOrRecomputeDraft(ctxA, { year: 2099, declaredSurplus: 50_000 });
+    const declarationB = await declareOrRecomputeDraft(ctxB, { year: 2099, declaredSurplus: 75_000 });
+    expect(declarationA.organizationId).toBe(orgA.id);
+    expect(declarationB.organizationId).toBe(orgB.id);
+    expect(declarationA.year).toBe(2099);
+    expect(declarationB.year).toBe(2099);
+    // declareOrRecomputeDraft recomputes a second call for the same (org, year) by deleting and
+    // recreating the DRAFT (see dividends.ts) rather than rejecting it or updating in place — the
+    // id changes, but confirm it's orgA's own row being replaced, not orgB's.
+    const recomputedA = await declareOrRecomputeDraft(ctxA, { year: 2099, declaredSurplus: 60_000 });
+    expect(recomputedA.organizationId).toBe(orgA.id);
+    expect(recomputedA.id).not.toBe(declarationA.id);
+    expect(recomputedA.id).not.toBe(declarationB.id);
+    const declarationBUntouched = await db.surplusDeclaration.findUniqueOrThrow({ where: { id: declarationB.id } });
+    expect(declarationBUntouched.declaredSurplus.toNumber()).toBe(75_000);
+
+    const memberA = await createMember(ctxA, memberInput("MULTIORG-DIV-001", "Org A Dividend Member"));
+    const memberB = await createMember(ctxB, memberInput("MULTIORG-DIV-001", "Org B Dividend Member"));
+    // DividendClaim.claimReference is nullable and generated from a globally-unique member id plus
+    // a timestamp (see claimReference() in dividendClaims.ts), so two real claims colliding on the
+    // same string is already vanishingly unlikely — this goes straight to the DB to prove the
+    // compound unique index itself is scoped per-org, the same way the DividendAllocationScenario
+    // check above does, since there's no public API for creating a claim with a chosen reference.
+    const claimA = await db.dividendClaim.create({
+      data: { declarationId: recomputedA.id, memberId: memberA.id, organizationId: orgA.id, claimReference: "MULTIORG-SHARED-CLAIMREF" },
+    });
+    const claimB = await db.dividendClaim.create({
+      data: { declarationId: declarationB.id, memberId: memberB.id, organizationId: orgB.id, claimReference: "MULTIORG-SHARED-CLAIMREF" },
+    });
+    expect(claimA.organizationId).toBe(orgA.id);
+    expect(claimB.organizationId).toBe(orgB.id);
+    await expect(
+      db.dividendClaim.create({
+        data: { declarationId: recomputedA.id, memberId: memberA.id, organizationId: orgA.id, claimReference: "MULTIORG-SHARED-CLAIMREF" },
+      }),
+    ).rejects.toThrow();
+
+    await db.dividendClaim.deleteMany({ where: { claimReference: "MULTIORG-SHARED-CLAIMREF" } });
+    await db.member.deleteMany({ where: { membershipNumber: "MULTIORG-DIV-001" } });
+    await db.dividendAllocation.deleteMany({ where: { declaration: { year: 2099 } } });
+    await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: 2099 } } });
+    await db.surplusDeclaration.deleteMany({ where: { year: 2099 } });
+    await db.dividendAllocationScenario.deleteMany({ where: { key: "MULTIORG-SHARED-SCENARIO" } });
   });
 
   it("scopes Account/JournalEntry create/list to the caller's organization (explicit scoping in ledger.ts)", async () => {

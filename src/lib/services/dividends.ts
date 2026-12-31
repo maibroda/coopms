@@ -119,7 +119,7 @@ export async function declareOrRecomputeDraft(ctx: Ctx, input: { year: number; d
     throw new Error("Declared surplus must be greater than zero.");
   }
 
-  const existing = await db.surplusDeclaration.findUnique({ where: { year: input.year, ...orgScope(ctx) } });
+  const existing = await db.surplusDeclaration.findFirst({ where: { year: input.year, ...orgScope(ctx) } });
   if (existing && existing.status === "APPROVED") {
     throw new Error(`${input.year}'s dividend declaration is already approved and locked. Approved declarations cannot be recomputed.`);
   }
