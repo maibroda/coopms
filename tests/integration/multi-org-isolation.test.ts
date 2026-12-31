@@ -8,6 +8,8 @@ import { logAudit, listAuditLog } from "@/lib/services/auditLog";
 import { createScenario } from "@/lib/services/dividendScenarios";
 import { declareOrRecomputeDraft, listDeclarations } from "@/lib/services/dividends";
 import { createAccount, postJournalEntry, listAccounts, listJournalEntries } from "@/lib/services/ledger";
+import { createApiKey, listApiKeys } from "@/lib/services/apiKeys";
+import { createStaffUser, listStaffUsers } from "@/lib/services/users";
 import { enterOrganizationContext } from "@/lib/auth/orgContext";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -15,8 +17,8 @@ import type { Ctx } from "@/lib/auth/context";
  * Phase 0 (prisma/schema.prisma's Organization model) gives every tenant-owned row an
  * organizationId. This suite proves two independent layers both actually isolate by org:
  *  - the explicit `organizationId: ctx.organizationId` scoping hand-added to members.ts,
- *    loans.ts, sales.ts, auditLog.ts, the dividends family (dividends.ts/dividendScenarios.ts)
- *    and the general ledger (ledger.ts);
+ *    loans.ts, sales.ts, auditLog.ts, the dividends family (dividends.ts/dividendScenarios.ts),
+ *    the general ledger (ledger.ts), and admin/platform plumbing (apiKeys.ts, users.ts);
  *  - the Prisma Client Extension in lib/db.ts, which auto-scopes every OTHER tenant model via
  *    AsyncLocalStorage — proven here against Contribution, a model nothing in this suite's hand
  *    edits touch directly.
@@ -92,6 +94,8 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     await db.loan.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.contribution.deleteMany({ where: { member: { membershipNumber: { startsWith: "MULTIORG-" } } } });
     await db.auditLog.deleteMany({ where: { entityType: "MultiorgTestMarker" } });
+    await db.apiKey.deleteMany({ where: { label: { in: ["Multiorg Test A Key", "Multiorg Test B Key"] } } });
+    await db.user.deleteMany({ where: { email: { contains: "multiorg-staff-" } } });
     await db.dividendAllocation.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
     await db.dividendScenarioSnapshot.deleteMany({ where: { declaration: { year: { in: [2097, 2098] } } } });
     await db.surplusDeclaration.deleteMany({ where: { year: { in: [2097, 2098] } } });
@@ -279,6 +283,51 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     // this file's remaining tests run.
     await db.journalEntry.deleteMany({ where: { reference: { in: ["MULTIORG-LEDGER-A", "MULTIORG-LEDGER-B"] } } });
     await db.account.deleteMany({ where: { code: { in: ["MULTIORG-TEST-A", "MULTIORG-TEST-B"] } } });
+  });
+
+  it("scopes ApiKey create/list to the caller's organization (explicit scoping in apiKeys.ts)", async () => {
+    const keyA = await createApiKey(ctxA, "Multiorg Test A Key");
+    const keyB = await createApiKey(ctxB, "Multiorg Test B Key");
+
+    const listedByA = await listApiKeys(ctxA);
+    const listedByB = await listApiKeys(ctxB);
+    const idsA = listedByA.map((k) => k.id);
+    const idsB = listedByB.map((k) => k.id);
+    expect(idsA).toContain(keyA.id);
+    expect(idsA).not.toContain(keyB.id);
+    expect(idsB).toContain(keyB.id);
+    expect(idsB).not.toContain(keyA.id);
+
+    await db.apiKey.deleteMany({ where: { id: { in: [keyA.id, keyB.id] } } });
+  });
+
+  it("scopes staff User create/list to the caller's organization (explicit scoping in users.ts)", async () => {
+    const staffA = await createStaffUser(ctxA, {
+      email: "multiorg-staff-a@test.local",
+      password: "Password123!",
+      name: "Org A Staff",
+      role: "SECRETARY",
+    });
+    const staffB = await createStaffUser(ctxB, {
+      email: "multiorg-staff-b@test.local",
+      password: "Password123!",
+      name: "Org B Staff",
+      role: "SECRETARY",
+    });
+
+    expect(staffA.organizationId).toBe(orgA.id);
+    expect(staffB.organizationId).toBe(orgB.id);
+
+    const listedByA = await listStaffUsers(ctxA);
+    const listedByB = await listStaffUsers(ctxB);
+    const idsA = listedByA.map((u) => u.id);
+    const idsB = listedByB.map((u) => u.id);
+    expect(idsA).toContain(staffA.id);
+    expect(idsA).not.toContain(staffB.id);
+    expect(idsB).toContain(staffB.id);
+    expect(idsB).not.toContain(staffA.id);
+
+    await db.user.deleteMany({ where: { id: { in: [staffA.id, staffB.id] } } });
   });
 
   it("auto-scopes an untouched model (Contribution) via the Prisma extension's AsyncLocalStorage context, with no explicit filter", async () => {

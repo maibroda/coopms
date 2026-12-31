@@ -7,6 +7,10 @@ function requirePerm(ctx: Ctx) {
   if (!can(ctx.role, "settings.manage")) throw new ForbiddenError("settings.manage");
 }
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 function hashKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
 }
@@ -21,6 +25,7 @@ export async function createApiKey(ctx: Ctx, label: string): Promise<{ id: strin
       keyHash: hashKey(plaintext),
       keyPreview: plaintext.slice(-6),
       createdById: ctx.userId,
+      ...orgScope(ctx),
     },
   });
   return { id: row.id, plaintext };
@@ -28,12 +33,12 @@ export async function createApiKey(ctx: Ctx, label: string): Promise<{ id: strin
 
 export async function listApiKeys(ctx: Ctx) {
   requirePerm(ctx);
-  return db.apiKey.findMany({ orderBy: { createdAt: "desc" } });
+  return db.apiKey.findMany({ where: { ...orgScope(ctx) }, orderBy: { createdAt: "desc" } });
 }
 
 export async function revokeApiKey(ctx: Ctx, id: string) {
   requirePerm(ctx);
-  return db.apiKey.update({ where: { id }, data: { revokedAt: new Date() } });
+  return db.apiKey.update({ where: { id, ...orgScope(ctx) }, data: { revokedAt: new Date() } });
 }
 
 /** Validates a bearer token against stored key hashes for the /api/v1 integration API. */

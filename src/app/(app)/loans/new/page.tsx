@@ -8,7 +8,7 @@ import { LoanForm } from "@/components/forms/loan-form";
 export default async function NewLoanPage({ searchParams }: { searchParams: Promise<{ memberId?: string }> }) {
   const ctx = await requirePage("loan.manage");
   const { memberId } = await searchParams;
-  const [members, products] = await Promise.all([listMembers(ctx, { status: "ACTIVE" }), listLoanProducts()]);
+  const [members, products] = await Promise.all([listMembers(ctx, { status: "ACTIVE" }), listLoanProducts(true, ctx)]);
   const eligibility = memberId ? await checkLoanEligibility(memberId) : null;
 
   return (

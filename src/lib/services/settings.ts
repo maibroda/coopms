@@ -10,6 +10,10 @@ function requireSettingsManage(ctx: Ctx) {
   if (!can(ctx.role, "settings.manage")) throw new ForbiddenError("settings.manage");
 }
 
+function orgScope(ctx: Ctx | undefined): { organizationId: string } | Record<string, never> {
+  return ctx?.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export interface Settings {
   id: string;
   orgName: string;
@@ -33,9 +37,9 @@ export interface Settings {
  * There is exactly one settings row. Fetched by "the only row that exists" rather than a fixed
  * id, and created with defaults on first read if the table is still empty.
  */
-export async function getSettings(): Promise<Settings> {
-  const existing = await db.cooperativeSettings.findFirst();
-  const row = existing ?? (await db.cooperativeSettings.create({ data: {} }));
+export async function getSettings(ctx?: Ctx): Promise<Settings> {
+  const existing = await db.cooperativeSettings.findFirst({ where: { ...orgScope(ctx) } });
+  const row = existing ?? (await db.cooperativeSettings.create({ data: { ...orgScope(ctx) } }));
   return {
     id: row.id,
     orgName: row.orgName,
@@ -56,16 +60,20 @@ export async function getSettings(): Promise<Settings> {
   };
 }
 
-/** Cached per server process — settings change rarely and this app is single-tenant, so a
- * short-lived in-memory cache avoids hitting the DB on every eligibility check without risking
- * cross-tenant staleness (there is only one cooperative per deployment). */
-let cached: { value: Settings; at: number } | null = null;
+/** Cached per server process — settings change rarely, so a short-lived in-memory cache avoids
+ * hitting the DB on every eligibility check. Keyed by organizationId (not a single shared slot)
+ * so that once more than one org calls this with a real ctx, one org's settings can never be
+ * served to another — today there's still only one Organization row in practice, but caching by
+ * org from the start costs nothing and avoids a latent cross-tenant staleness bug later. */
+const cached = new Map<string, { value: Settings; at: number }>();
 const CACHE_MS = 30_000;
 
-export async function getCachedSettings(): Promise<Settings> {
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
-  const value = await getSettings();
-  cached = { value, at: Date.now() };
+export async function getCachedSettings(ctx?: Ctx): Promise<Settings> {
+  const key = ctx?.organizationId ?? "default";
+  const hit = cached.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  const value = await getSettings(ctx);
+  cached.set(key, { value, at: Date.now() });
   return value;
 }
 
@@ -78,15 +86,16 @@ export async function updateSettings(
   if (!input.currencySymbol.trim()) throw new Error("Currency symbol is required.");
   if (input.loanEligibilityMultiplier <= 0) throw new Error("Eligibility multiplier must be greater than zero.");
 
-  const before = await getSettings();
+  const before = await getSettings(ctx);
   const row = await db.cooperativeSettings.upsert({
-    where: { id: before.id },
+    where: { id: before.id, ...orgScope(ctx) },
     create: {
       orgName: input.orgName.trim(),
       logoUrl: input.logoUrl || null,
       currencySymbol: input.currencySymbol.trim(),
       loanEligibilityMultiplier: round2(input.loanEligibilityMultiplier),
       updatedById: ctx.userId,
+      ...orgScope(ctx),
     },
     update: {
       orgName: input.orgName.trim(),
@@ -96,7 +105,7 @@ export async function updateSettings(
       updatedById: ctx.userId,
     },
   });
-  cached = null; // invalidate
+  cached.clear(); // invalidate
 
   await logAudit(ctx, {
     action: "SETTINGS_UPDATED",
@@ -116,13 +125,13 @@ export async function updateSettings(
  */
 export async function setProductSalesOpen(ctx: Ctx, open: boolean) {
   if (ctx.role !== "ADMIN") throw new ForbiddenError("settings.manage");
-  const before = await getSettings();
+  const before = await getSettings(ctx);
   const row = await db.cooperativeSettings.upsert({
-    where: { id: before.id },
-    create: { productSalesOpen: open, updatedById: ctx.userId },
+    where: { id: before.id, ...orgScope(ctx) },
+    create: { productSalesOpen: open, updatedById: ctx.userId, ...orgScope(ctx) },
     update: { productSalesOpen: open, updatedById: ctx.userId },
   });
-  cached = null;
+  cached.clear();
 
   await logAudit(ctx, {
     action: open ? "PRODUCT_SALES_OPENED" : "PRODUCT_SALES_CLOSED",
@@ -141,13 +150,13 @@ export async function setProductSalesOpen(ctx: Ctx, open: boolean) {
  */
 export async function setDividendDistributionMethod(ctx: Ctx, method: DividendDistributionMethod) {
   requireSettingsManage(ctx);
-  const before = await getSettings();
+  const before = await getSettings(ctx);
   const row = await db.cooperativeSettings.upsert({
-    where: { id: before.id },
-    create: { dividendDistributionMethod: method, updatedById: ctx.userId },
+    where: { id: before.id, ...orgScope(ctx) },
+    create: { dividendDistributionMethod: method, updatedById: ctx.userId, ...orgScope(ctx) },
     update: { dividendDistributionMethod: method, updatedById: ctx.userId },
   });
-  cached = null;
+  cached.clear();
 
   await logAudit(ctx, {
     action: "DIVIDEND_DISTRIBUTION_METHOD_UPDATED",
@@ -192,13 +201,13 @@ export async function setAppropriationRates(ctx: Ctx, input: AppropriationRatesI
     if (v < 0) throw new Error(`${label} cannot be negative.`);
   }
 
-  const before = await getSettings();
+  const before = await getSettings(ctx);
   const row = await db.cooperativeSettings.upsert({
-    where: { id: before.id },
-    create: { ...input, updatedById: ctx.userId },
+    where: { id: before.id, ...orgScope(ctx) },
+    create: { ...input, updatedById: ctx.userId, ...orgScope(ctx) },
     update: { ...input, updatedById: ctx.userId },
   });
-  cached = null;
+  cached.clear();
 
   await logAudit(ctx, {
     action: "APPROPRIATION_RATES_UPDATED",
@@ -232,13 +241,14 @@ export async function setLegacyFundOpeningBalances(
   if (input.legacyReserveFundOpeningBalance < 0 || input.legacyEducationFundOpeningBalance < 0) {
     throw new Error("Opening fund balances cannot be negative.");
   }
-  const before = await getSettings();
+  const before = await getSettings(ctx);
   const row = await db.cooperativeSettings.upsert({
-    where: { id: before.id },
+    where: { id: before.id, ...orgScope(ctx) },
     create: {
       legacyReserveFundOpeningBalance: round2(input.legacyReserveFundOpeningBalance),
       legacyEducationFundOpeningBalance: round2(input.legacyEducationFundOpeningBalance),
       updatedById: ctx.userId,
+      ...orgScope(ctx),
     },
     update: {
       legacyReserveFundOpeningBalance: round2(input.legacyReserveFundOpeningBalance),
@@ -246,7 +256,7 @@ export async function setLegacyFundOpeningBalances(
       updatedById: ctx.userId,
     },
   });
-  cached = null;
+  cached.clear();
 
   await logAudit(ctx, {
     action: "LEGACY_FUND_BALANCES_UPDATED",
@@ -268,8 +278,11 @@ export interface LoanProductInput {
   repaymentType: RepaymentType;
 }
 
-export async function listLoanProducts(activeOnly = true) {
-  return db.loanProduct.findMany({ where: activeOnly ? { isActive: true } : undefined, orderBy: { name: "asc" } });
+export async function listLoanProducts(activeOnly = true, ctx?: Ctx) {
+  return db.loanProduct.findMany({
+    where: { ...(activeOnly ? { isActive: true } : {}), ...orgScope(ctx) },
+    orderBy: { name: "asc" },
+  });
 }
 
 export async function createLoanProduct(ctx: Ctx, input: LoanProductInput) {
@@ -277,7 +290,13 @@ export async function createLoanProduct(ctx: Ctx, input: LoanProductInput) {
   if (!input.name.trim()) throw new Error("Product name is required.");
   if (input.durationMonths <= 0) throw new Error("Duration must be at least 1 month.");
   const product = await db.loanProduct.create({
-    data: { name: input.name.trim(), interestRate: input.interestRate, durationMonths: input.durationMonths, repaymentType: input.repaymentType },
+    data: {
+      name: input.name.trim(),
+      interestRate: input.interestRate,
+      durationMonths: input.durationMonths,
+      repaymentType: input.repaymentType,
+      ...orgScope(ctx),
+    },
   });
   await logAudit(ctx, { action: "LOAN_PRODUCT_CREATED", entityType: "LoanProduct", entityId: product.id, after: product });
   return product;
@@ -285,7 +304,7 @@ export async function createLoanProduct(ctx: Ctx, input: LoanProductInput) {
 
 export async function setLoanProductActive(ctx: Ctx, id: string, isActive: boolean) {
   requireSettingsManage(ctx);
-  const product = await db.loanProduct.update({ where: { id }, data: { isActive } });
+  const product = await db.loanProduct.update({ where: { id, ...orgScope(ctx) }, data: { isActive } });
   await logAudit(ctx, { action: isActive ? "LOAN_PRODUCT_ACTIVATED" : "LOAN_PRODUCT_DEACTIVATED", entityType: "LoanProduct", entityId: id, after: product });
   return product;
 }

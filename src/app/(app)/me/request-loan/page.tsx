@@ -8,7 +8,7 @@ import { RequestLoanForm } from "@/components/forms/request-loan-form";
 export default async function RequestLoanPage() {
   const ctx = await requirePage("self.request");
   if (!ctx.memberId) redirect("/me");
-  const [eligibility, products] = await Promise.all([checkLoanEligibility(ctx.memberId), listLoanProducts()]);
+  const [eligibility, products] = await Promise.all([checkLoanEligibility(ctx.memberId), listLoanProducts(true, ctx)]);
 
   return (
     <div className="max-w-2xl space-y-4">

@@ -12,8 +12,12 @@ import { DividendDistributionMethodToggle } from "@/components/forms/dividend-di
 import { AssetPurchaseSettingsForm } from "@/components/forms/asset-purchase-settings-form";
 
 export default async function OrganizationSettingsPage() {
-  await requirePage("settings.manage");
-  const [settings, products, assetPurchaseSettings] = await Promise.all([getSettings(), listLoanProducts(false), getAssetPurchaseSettings()]);
+  const ctx = await requirePage("settings.manage");
+  const [settings, products, assetPurchaseSettings] = await Promise.all([
+    getSettings(ctx),
+    listLoanProducts(false, ctx),
+    getAssetPurchaseSettings(),
+  ]);
 
   return (
     <div className="space-y-6">
