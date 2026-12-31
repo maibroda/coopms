@@ -14,7 +14,7 @@ export default async function AssetApplicationDetailPage({ params }: { params: P
   const ctx = await requirePage("assetAcquisition.view");
   const { id } = await params;
   const application = await getApplication(ctx, id);
-  const memberEligibility = await checkAssetPurchaseEligibility(application.memberId);
+  const memberEligibility = await checkAssetPurchaseEligibility(application.memberId, ctx);
   const canManage = can(ctx.role, "assetAcquisition.manage");
   const canApprove = can(ctx.role, "approvals.manage") && canManage;
   const isOwnRequest = application.requestedById === ctx.userId;

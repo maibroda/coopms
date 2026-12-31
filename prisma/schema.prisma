@@ -1246,6 +1246,7 @@ enum AssetDocumentType {
 // the asset's units visible to members as available; REJECTED ends it.
 model AssetAcquisition {
   id                  String                 @id @default(cuid())
+  organizationId      String?
   title               String
   category            AssetCategory
   description         String?
@@ -1286,6 +1287,7 @@ model AssetAcquisition {
   units        AssetUnit[]
   applications AssetApplication[]
 
+  @@index([organizationId])
   @@index([status])
   @@index([category])
 }
@@ -1295,6 +1297,7 @@ model AssetAcquisition {
 // code path.
 model AssetUnit {
   id                   String           @id @default(cuid())
+  organizationId       String?
   assetId              String
   asset                AssetAcquisition @relation(fields: [assetId], references: [id], onDelete: Cascade)
   unitLabel            String
@@ -1306,6 +1309,7 @@ model AssetUnit {
   allocations AssetAllocation[]
 
   @@unique([assetId, unitLabel])
+  @@index([organizationId])
   @@index([assetId])
   @@index([status])
 }
@@ -1316,16 +1320,18 @@ model AssetUnit {
 // Same single-file-per-row shape as DividendClaim.proofOfPaymentData (fileName/mimeType/data),
 // repeated once per document instead of inlined as sibling columns on the parent.
 model AssetDocument {
-  id           String                  @id @default(cuid())
-  entityType   AssetDocumentEntityType
-  entityId     String
-  documentType AssetDocumentType
-  fileName     String
-  mimeType     String
-  data         Bytes
-  uploadedById String
-  createdAt    DateTime                @default(now())
+  id             String                  @id @default(cuid())
+  organizationId String?
+  entityType     AssetDocumentEntityType
+  entityId       String
+  documentType   AssetDocumentType
+  fileName       String
+  mimeType       String
+  data           Bytes
+  uploadedById   String
+  createdAt      DateTime                @default(now())
 
+  @@index([organizationId])
   @@index([entityType, entityId])
 }
 
@@ -1337,6 +1343,7 @@ model AssetDocument {
 // repayment discount) are used by assetPayments.ts when a plan is generated/collected.
 model AssetPurchaseSettings {
   id                            String   @id @default(cuid())
+  organizationId                String?  @unique
   minMembershipMonths           Int      @default(6)
   minSavingsBalance             Decimal  @default(0) @db.Decimal(14, 2)
   blockIfLoanDefaulted          Boolean  @default(true)
@@ -1371,11 +1378,12 @@ enum AssetApplicationStatus {
 // per unit by allocateAsset(); ALLOCATED is set once that happens, so an application's lifecycle
 // here is distinct from (and ends where) AssetAllocation's begins.
 model AssetApplication {
-  id       String           @id @default(cuid())
-  assetId  String
-  asset    AssetAcquisition @relation(fields: [assetId], references: [id])
-  memberId String
-  member   Member           @relation(fields: [memberId], references: [id])
+  id             String           @id @default(cuid())
+  organizationId String?
+  assetId        String
+  asset          AssetAcquisition @relation(fields: [assetId], references: [id])
+  memberId       String
+  member         Member           @relation(fields: [memberId], references: [id])
 
   unitsRequested        Int      @default(1)
   proposedDepositAmount Decimal? @db.Decimal(14, 2)
@@ -1395,6 +1403,7 @@ model AssetApplication {
 
   allocations AssetAllocation[]
 
+  @@index([organizationId])
   @@index([assetId])
   @@index([memberId])
   @@index([status])
@@ -1414,11 +1423,12 @@ enum AssetAllocationStatus {
 // "undo a mistaken allocation, free the unit back up" path — full default/restructuring/refund
 // handling against money already paid in is Phase 4's job, not this one's.
 model AssetAllocation {
-  id            String           @id @default(cuid())
-  applicationId String
-  application   AssetApplication @relation(fields: [applicationId], references: [id])
-  unitId        String
-  unit          AssetUnit        @relation(fields: [unitId], references: [id])
+  id             String           @id @default(cuid())
+  organizationId String?
+  applicationId  String
+  application    AssetApplication @relation(fields: [applicationId], references: [id])
+  unitId         String
+  unit           AssetUnit        @relation(fields: [unitId], references: [id])
 
   sellingPrice Decimal               @db.Decimal(14, 2)
   status       AssetAllocationStatus @default(ACTIVE)
@@ -1466,6 +1476,7 @@ model AssetAllocation {
   cancellations   AssetCancellation[]
   ownershipRecord AssetOwnershipRecord?
 
+  @@index([organizationId])
   @@index([applicationId])
   @@index([unitId])
   @@index([status])
@@ -1476,16 +1487,18 @@ model AssetAllocation {
 // row (isPrimary, 100%), the same "always the join table, never a shortcut for the common case"
 // convention AssetUnit uses for single-vs-multi-unit acquisitions.
 model AssetAllocationOwner {
-  id           String          @id @default(cuid())
-  allocationId String
-  allocation   AssetAllocation @relation(fields: [allocationId], references: [id], onDelete: Cascade)
-  memberId     String
-  member       Member          @relation(fields: [memberId], references: [id])
-  sharePercent Decimal         @db.Decimal(5, 2)
-  isPrimary    Boolean         @default(false)
-  createdAt    DateTime        @default(now())
+  id             String          @id @default(cuid())
+  organizationId String?
+  allocationId   String
+  allocation     AssetAllocation @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  memberId       String
+  member         Member          @relation(fields: [memberId], references: [id])
+  sharePercent   Decimal         @db.Decimal(5, 2)
+  isPrimary      Boolean         @default(false)
+  createdAt      DateTime        @default(now())
 
   @@unique([allocationId, memberId])
+  @@index([organizationId])
   @@index([memberId])
 }
 
@@ -1518,26 +1531,28 @@ enum AssetInstalmentStatus {
 // generateInstalmentSchedule(); amountPaid/status are updated as recordAssetPayment() walks them
 // in dueDate order.
 model AssetInstalment {
-  id            String                @id @default(cuid())
-  allocationId  String
-  allocation    AssetAllocation       @relation(fields: [allocationId], references: [id], onDelete: Cascade)
-  periodIndex   Int
-  kind          AssetInstalmentKind   @default(INSTALMENT)
-  dueDate       DateTime
-  principalDue  Decimal               @db.Decimal(14, 2)
-  interestDue   Decimal               @db.Decimal(14, 2)
-  amountDue     Decimal               @db.Decimal(14, 2)
-  amountPaid    Decimal               @default(0) @db.Decimal(14, 2)
+  id             String                @id @default(cuid())
+  organizationId String?
+  allocationId   String
+  allocation     AssetAllocation       @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  periodIndex    Int
+  kind           AssetInstalmentKind   @default(INSTALMENT)
+  dueDate        DateTime
+  principalDue   Decimal               @db.Decimal(14, 2)
+  interestDue    Decimal               @db.Decimal(14, 2)
+  amountDue      Decimal               @db.Decimal(14, 2)
+  amountPaid     Decimal               @default(0) @db.Decimal(14, 2)
   /**
    * Late penalty already folded into amountDue for this row, if any — tracked separately so a
    * second late payment against the same row is never charged the penalty twice.
    */
-  penaltyAmount Decimal               @default(0) @db.Decimal(14, 2)
-  status        AssetInstalmentStatus @default(PENDING)
-  createdAt     DateTime              @default(now())
-  updatedAt     DateTime              @updatedAt
+  penaltyAmount  Decimal               @default(0) @db.Decimal(14, 2)
+  status         AssetInstalmentStatus @default(PENDING)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
 
   @@unique([allocationId, periodIndex])
+  @@index([organizationId])
   @@index([allocationId])
   @@index([dueDate])
   @@index([status])
@@ -1557,6 +1572,7 @@ enum AssetPaymentChannel {
 // schedule was generated — see assetPayments.ts's generateInstalmentSchedule.
 model AssetPayment {
   id                   String              @id @default(cuid())
+  organizationId       String?
   allocationId         String
   allocation           AssetAllocation     @relation(fields: [allocationId], references: [id])
   amount               Decimal             @db.Decimal(14, 2)
@@ -1578,6 +1594,7 @@ model AssetPayment {
   recordedById         String
   createdAt            DateTime            @default(now())
 
+  @@index([organizationId])
   @@index([allocationId])
 }
 
@@ -1596,11 +1613,12 @@ enum AssetCancellationStatus {
 // happened) and posts one further entry disposing of whatever cash was actually collected,
 // split between a refund (money leaving) and a forfeited cancellation fee (new income).
 model AssetCancellation {
-  id           String                  @id @default(cuid())
-  allocationId String
-  allocation   AssetAllocation         @relation(fields: [allocationId], references: [id])
-  status       AssetCancellationStatus @default(PROPOSED)
-  reason       String
+  id             String                  @id @default(cuid())
+  organizationId String?
+  allocationId   String
+  allocation     AssetAllocation         @relation(fields: [allocationId], references: [id])
+  status         AssetCancellationStatus @default(PROPOSED)
+  reason         String
 
   totalPaidAtProposal          Decimal @db.Decimal(14, 2)
   outstandingBalanceAtProposal Decimal @db.Decimal(14, 2)
@@ -1623,6 +1641,7 @@ model AssetCancellation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([organizationId])
   @@index([allocationId])
   @@index([status])
 }
@@ -1648,6 +1667,7 @@ enum AssetOwnershipStage {
 
 model AssetOwnershipRecord {
   id             String              @id @default(cuid())
+  organizationId String?
   allocationId   String              @unique
   allocation     AssetAllocation     @relation(fields: [allocationId], references: [id], onDelete: Cascade)
   stage          AssetOwnershipStage @default(ALLOCATED)
@@ -1667,6 +1687,7 @@ model AssetOwnershipRecord {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([organizationId])
   @@index([stage])
 }
 

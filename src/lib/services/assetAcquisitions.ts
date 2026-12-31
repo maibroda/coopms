@@ -10,6 +10,10 @@ function requirePerm(ctx: Ctx, perm: "assetAcquisition.view" | "assetAcquisition
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
   const account = await tx.account.findUniqueOrThrow({ where: { code } });
   return account.id;
@@ -92,10 +96,10 @@ export async function registerAsset(ctx: Ctx, input: AssetAcquisitionInput) {
   return db.$transaction(async (tx) => {
     await validateFundingSource(tx, input.fundingSourceAccountId, input.fundingSourceNote);
     const asset = await tx.assetAcquisition.create({
-      data: { ...assetData(input), totalUnits, createdById: ctx.userId, requestedById: ctx.userId },
+      data: { ...assetData(input), totalUnits, createdById: ctx.userId, requestedById: ctx.userId, ...orgScope(ctx) },
     });
     await tx.assetUnit.createMany({
-      data: Array.from({ length: totalUnits }, (_, i) => ({ assetId: asset.id, unitLabel: `Unit ${i + 1}` })),
+      data: Array.from({ length: totalUnits }, (_, i) => ({ assetId: asset.id, unitLabel: `Unit ${i + 1}`, ...orgScope(ctx) })),
     });
     await logAudit(ctx, { action: "ASSET_ACQUISITION_REGISTERED", entityType: "AssetAcquisition", entityId: asset.id, after: asset });
     return asset;
@@ -105,13 +109,13 @@ export async function registerAsset(ctx: Ctx, input: AssetAcquisitionInput) {
 export async function updateAsset(ctx: Ctx, id: string, input: AssetAcquisitionInput) {
   requirePerm(ctx, "assetAcquisition.manage");
   validateAssetAcquisitionInput(input);
-  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status === "APPROVED") throw new Error("This acquisition has already been approved and posted — it can no longer be edited.");
 
   return db.$transaction(async (tx) => {
     await validateFundingSource(tx, input.fundingSourceAccountId, input.fundingSourceNote);
     const updated = await tx.assetAcquisition.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: {
         ...assetData(input),
         // A rejected acquisition being corrected goes back to draft — it must be resubmitted.
@@ -126,10 +130,10 @@ export async function updateAsset(ctx: Ctx, id: string, input: AssetAcquisitionI
 
 export async function submitForApproval(ctx: Ctx, id: string) {
   requirePerm(ctx, "assetAcquisition.manage");
-  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status !== "DRAFT") throw new Error("Only a draft acquisition can be submitted for approval.");
   const updated = await db.assetAcquisition.update({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     data: { status: "PENDING_APPROVAL", requestedById: existing.requestedById ?? ctx.userId },
   });
   await logAudit(ctx, { action: "ASSET_ACQUISITION_SUBMITTED", entityType: "AssetAcquisition", entityId: id, before: existing, after: updated });
@@ -138,7 +142,7 @@ export async function submitForApproval(ctx: Ctx, id: string) {
 
 export async function listPendingAcquisitions(ctx: Ctx) {
   requirePerm(ctx, "approvals.manage");
-  return db.assetAcquisition.findMany({ where: { status: "PENDING_APPROVAL" }, orderBy: { createdAt: "asc" } });
+  return db.assetAcquisition.findMany({ where: { status: "PENDING_APPROVAL", ...orgScope(ctx) }, orderBy: { createdAt: "asc" } });
 }
 
 /** Mirrors loans.ts's assertCanReview: approvals.manage plus separation of duties. Also requires
@@ -157,13 +161,13 @@ async function assertCanReview(ctx: Ctx, requestedById: string | null) {
  * source, for cost + expenses) and makes the asset's units visible as available for Phase 2's
  * member applications. */
 export async function approveAcquisition(ctx: Ctx, id: string) {
-  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status !== "PENDING_APPROVAL") throw new Error("Only an acquisition pending approval can be approved.");
   await assertCanReview(ctx, existing.requestedById);
   if (!existing.fundingSourceAccountId) throw new Error("This acquisition has no funding source on file — edit it before approving.");
 
   return db.$transaction(async (tx) => {
-    await ensureAssetAcquisitionAccounts(tx);
+    await ensureAssetAcquisitionAccounts(tx, ctx);
     await validateFundingSource(tx, existing.fundingSourceAccountId!, existing.fundingSourceNote);
 
     const propertyAccountId = await accountIdByCode(tx, PROPERTY_HELD_FOR_SALE_CODE);
@@ -183,7 +187,7 @@ export async function approveAcquisition(ctx: Ctx, id: string) {
     );
 
     const updated = await tx.assetAcquisition.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: {
         status: "APPROVED",
         approvedById: ctx.userId,
@@ -198,12 +202,12 @@ export async function approveAcquisition(ctx: Ctx, id: string) {
 }
 
 export async function rejectAcquisition(ctx: Ctx, id: string, reason: string) {
-  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetAcquisition.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status !== "PENDING_APPROVAL") throw new Error("Only an acquisition pending approval can be rejected.");
   await assertCanReview(ctx, existing.requestedById);
   if (!reason.trim()) throw new Error("A rejection reason is required.");
   const updated = await db.assetAcquisition.update({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     data: { status: "REJECTED", approvedById: ctx.userId, approvedByName: ctx.name, approvedAt: new Date(), rejectionReason: reason.trim() },
   });
   await logAudit(ctx, { action: "ASSET_ACQUISITION_REJECTED", entityType: "AssetAcquisition", entityId: id, before: existing, after: updated });
@@ -212,12 +216,12 @@ export async function rejectAcquisition(ctx: Ctx, id: string, reason: string) {
 
 export async function listAssets(ctx: Ctx) {
   requirePerm(ctx, "assetAcquisition.view");
-  return db.assetAcquisition.findMany({ orderBy: { createdAt: "desc" }, include: { units: true, fundingSourceAccount: true } });
+  return db.assetAcquisition.findMany({ where: { ...orgScope(ctx) }, orderBy: { createdAt: "desc" }, include: { units: true, fundingSourceAccount: true } });
 }
 
 export async function getAsset(ctx: Ctx, id: string) {
   requirePerm(ctx, "assetAcquisition.view");
-  return db.assetAcquisition.findUniqueOrThrow({ where: { id }, include: { units: true, fundingSourceAccount: true } });
+  return db.assetAcquisition.findUniqueOrThrow({ where: { id, ...orgScope(ctx) }, include: { units: true, fundingSourceAccount: true } });
 }
 
 // -------------------------------------------------------------------------------------------
@@ -277,6 +281,7 @@ export async function uploadAssetDocument(
       mimeType: input.file.mimeType,
       data: new Uint8Array(input.file.data),
       uploadedById: ctx.userId,
+      ...orgScope(ctx),
     },
     omit: { data: true },
   });
@@ -286,17 +291,17 @@ export async function uploadAssetDocument(
 
 export async function listAssetDocuments(ctx: Ctx, entityType: AssetDocumentEntityType, entityId: string) {
   requirePerm(ctx, "assetAcquisition.view");
-  return db.assetDocument.findMany({ where: { entityType, entityId }, orderBy: { createdAt: "desc" }, omit: { data: true } });
+  return db.assetDocument.findMany({ where: { entityType, entityId, ...orgScope(ctx) }, orderBy: { createdAt: "desc" }, omit: { data: true } });
 }
 
 export async function getAssetDocument(ctx: Ctx, id: string) {
   requirePerm(ctx, "assetAcquisition.view");
-  return db.assetDocument.findUniqueOrThrow({ where: { id } });
+  return db.assetDocument.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
 }
 
 export async function deleteAssetDocument(ctx: Ctx, id: string) {
   requirePerm(ctx, "assetAcquisition.manage");
-  const existing = await db.assetDocument.findUniqueOrThrow({ where: { id }, omit: { data: true } });
-  await db.assetDocument.delete({ where: { id } });
+  const existing = await db.assetDocument.findUniqueOrThrow({ where: { id, ...orgScope(ctx) }, omit: { data: true } });
+  await db.assetDocument.delete({ where: { id, ...orgScope(ctx) } });
   await logAudit(ctx, { action: "ASSET_DOCUMENT_DELETED", entityType: "AssetDocument", entityId: id, before: existing });
 }

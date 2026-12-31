@@ -15,7 +15,7 @@ export default async function MyAssetPurchasePage() {
   const [assets, applications, eligibility, myAllocations] = await Promise.all([
     listAvailableAssetsForMembers(ctx),
     listMyApplications(ctx),
-    checkAssetPurchaseEligibility(ctx.memberId),
+    checkAssetPurchaseEligibility(ctx.memberId, ctx),
     listMyAssetAllocations(ctx),
   ]);
 

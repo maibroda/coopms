@@ -16,7 +16,7 @@ export default async function OrganizationSettingsPage() {
   const [settings, products, assetPurchaseSettings] = await Promise.all([
     getSettings(ctx),
     listLoanProducts(false, ctx),
-    getAssetPurchaseSettings(),
+    getAssetPurchaseSettings(ctx),
   ]);
 
   return (

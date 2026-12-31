@@ -327,9 +327,9 @@ export interface AssetPurchaseSettingsValue {
 /** Same "one row, created with defaults on first read" singleton pattern as CooperativeSettings
  * above, kept as its own table since this feature's config shape (eligibility + payment-policy
  * knobs) is module-specific — consistent with LoanProduct already being separate. */
-export async function getAssetPurchaseSettings(): Promise<AssetPurchaseSettingsValue> {
-  const existing = await db.assetPurchaseSettings.findFirst();
-  const row = existing ?? (await db.assetPurchaseSettings.create({ data: {} }));
+export async function getAssetPurchaseSettings(ctx?: Ctx): Promise<AssetPurchaseSettingsValue> {
+  const existing = await db.assetPurchaseSettings.findFirst({ where: { ...orgScope(ctx) } });
+  const row = existing ?? (await db.assetPurchaseSettings.create({ data: { ...orgScope(ctx) } }));
   return {
     id: row.id,
     minMembershipMonths: row.minMembershipMonths,
@@ -346,12 +346,14 @@ export async function getAssetPurchaseSettings(): Promise<AssetPurchaseSettingsV
   };
 }
 
-let cachedAssetPurchaseSettings: { value: AssetPurchaseSettingsValue; at: number } | null = null;
+const cachedAssetPurchaseSettings = new Map<string, { value: AssetPurchaseSettingsValue; at: number }>();
 
-export async function getCachedAssetPurchaseSettings(): Promise<AssetPurchaseSettingsValue> {
-  if (cachedAssetPurchaseSettings && Date.now() - cachedAssetPurchaseSettings.at < CACHE_MS) return cachedAssetPurchaseSettings.value;
-  const value = await getAssetPurchaseSettings();
-  cachedAssetPurchaseSettings = { value, at: Date.now() };
+export async function getCachedAssetPurchaseSettings(ctx?: Ctx): Promise<AssetPurchaseSettingsValue> {
+  const key = ctx?.organizationId ?? "default";
+  const hit = cachedAssetPurchaseSettings.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  const value = await getAssetPurchaseSettings(ctx);
+  cachedAssetPurchaseSettings.set(key, { value, at: Date.now() });
   return value;
 }
 
@@ -387,13 +389,13 @@ export async function updateAssetPurchaseSettings(
     throw new Error("Cancellation charge percentage must be between 0 and 100.");
   }
 
-  const before = await getAssetPurchaseSettings();
+  const before = await getAssetPurchaseSettings(ctx);
   const row = await db.assetPurchaseSettings.upsert({
-    where: { id: before.id },
-    create: { ...input, updatedById: ctx.userId },
+    where: { id: before.id, ...orgScope(ctx) },
+    create: { ...input, updatedById: ctx.userId, ...orgScope(ctx) },
     update: { ...input, updatedById: ctx.userId },
   });
-  cachedAssetPurchaseSettings = null;
+  cachedAssetPurchaseSettings.clear();
 
   await logAudit(ctx, {
     action: "ASSET_PURCHASE_SETTINGS_UPDATED",

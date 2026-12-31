@@ -18,6 +18,10 @@ function requireView(ctx: Ctx) {
   if (!can(ctx.role, "reports.view")) throw new ForbiddenError("reports.view");
 }
 
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 /** Plain {from?, to?} ISO-date window — unlike reports.ts's month-bucketed ReportWindow, every
  * date field this module reports against (acquisitionDate, allocatedAt, paidOn, entryDate) is an
  * arbitrary real date, not a fixed monthly cycle, so there's no "as-at month" to snap to. */
@@ -68,6 +72,7 @@ export async function getAssetSummaryReport(
     category: opts.category ? (opts.category as AssetCategory) : undefined,
     status: opts.status ? (opts.status as AssetAcquisitionStatus) : undefined,
     acquisitionDate: dateWhere(opts),
+    ...orgScope(ctx),
   };
 
   const [assets, total] = await Promise.all([
@@ -147,6 +152,7 @@ export async function getMemberAssetPurchaseReport(
     where: {
       memberId: opts.memberId,
       allocation: { status: { not: "CANCELLED" }, allocatedAt: dateWhere(opts) },
+      ...orgScope(ctx),
     },
     include: {
       member: { select: { fullName: true, membershipNumber: true } },
@@ -227,6 +233,7 @@ export async function getInstalmentCollectionReport(
   const where = {
     paidOn: dateWhere(opts),
     allocation: opts.memberId ? { owners: { some: { memberId: opts.memberId } } } : undefined,
+    ...orgScope(ctx),
   };
 
   const [payments, total] = await Promise.all([
@@ -299,6 +306,7 @@ export async function getAssetAllocationReport(
     status: opts.status ? (opts.status as AssetAllocationStatus) : undefined,
     allocatedAt: dateWhere(opts),
     owners: opts.memberId ? { some: { memberId: opts.memberId } } : undefined,
+    ...orgScope(ctx),
   };
 
   const [allocations, total] = await Promise.all([
@@ -366,11 +374,12 @@ export interface AssetFinancialReport {
 export async function getAssetFinancialReport(ctx: Ctx, period: AssetReportPeriod): Promise<AssetFinancialReport> {
   requireView(ctx);
 
-  const accounts = await db.account.findMany({ where: { code: { in: [...FINANCIAL_REPORT_CODES] } } });
+  const accounts = await db.account.findMany({ where: { code: { in: [...FINANCIAL_REPORT_CODES] }, ...orgScope(ctx) } });
   const lines = await db.journalEntryLine.findMany({
     where: {
       accountId: { in: accounts.map((a) => a.id) },
       journalEntry: { voidedAt: null, entryDate: dateWhere(period) },
+      ...orgScope(ctx),
     },
     include: { account: true },
   });

@@ -27,7 +27,7 @@ export default async function AssetAllocationDetailPage({ params }: { params: Pr
   const hasSchedule = allocation.numberOfInstalments != null;
   const accounts = canManage && hasSchedule ? await listAccounts(ctx) : [];
   const fundingAccounts = accounts.filter((a) => a.type !== "INCOME" && a.type !== "EXPENSE");
-  const purchaseSettings = !hasSchedule && canManage ? await getCachedAssetPurchaseSettings() : null;
+  const purchaseSettings = !hasSchedule && canManage ? await getCachedAssetPurchaseSettings(ctx) : null;
   const cancellations = hasSchedule ? await listAssetCancellationsForAllocation(ctx, id) : [];
   const hasPendingCancellation = cancellations.some((c) => c.status === "PROPOSED");
   const outstandingBalance = Number(allocation.outstandingBalance ?? 0);

@@ -12,12 +12,17 @@ function requireManage(ctx: Ctx) {
   if (!can(ctx.role, "assetAcquisition.manage")) throw new ForbiddenError("assetAcquisition.manage");
 }
 
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 const AUTO_STAGES: AssetOwnershipStage[] = ["ALLOCATED", "DEPOSIT_PAID", "INSTALMENT_IN_PROGRESS", "FULLY_PAID"];
 
 /** Called once, right after an AssetAllocation is created — see allocateAsset() in
- * assetAllocations.ts. */
-export async function createOwnershipRecord(tx: Prisma.TransactionClient, allocationId: string) {
-  return tx.assetOwnershipRecord.create({ data: { allocationId, stage: "ALLOCATED" } });
+ * assetAllocations.ts. Takes a plain organizationId (not a Ctx) since every caller only has a
+ * `tx`, matching the allocation's own already-stamped value rather than re-deriving it. */
+export async function createOwnershipRecord(tx: Prisma.TransactionClient, allocationId: string, organizationId?: string | null) {
+  return tx.assetOwnershipRecord.create({ data: { allocationId, stage: "ALLOCATED", ...(organizationId ? { organizationId } : {}) } });
 }
 
 /**
@@ -63,20 +68,20 @@ export async function syncOwnershipStage(tx: Prisma.TransactionClient, allocatio
  * convention — no data migration needed. */
 export async function getOwnershipRecord(ctx: Ctx, allocationId: string) {
   requireView(ctx);
-  const existing = await db.assetOwnershipRecord.findUnique({ where: { allocationId } });
+  const existing = await db.assetOwnershipRecord.findUnique({ where: { allocationId, ...orgScope(ctx) } });
   if (existing) return existing;
   try {
     return await db.$transaction(async (tx) => {
-      await createOwnershipRecord(tx, allocationId);
+      await createOwnershipRecord(tx, allocationId, ctx.organizationId);
       await syncOwnershipStage(tx, allocationId);
-      return tx.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+      return tx.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId, ...orgScope(ctx) } });
     });
   } catch {
     // Two requests can both pass the findUnique check above for the same never-before-viewed
     // allocation; the loser's create hits AssetOwnershipRecord's unique allocationId constraint
     // instead of failing cleanly. Rather than surface that raw error, fall back to the record the
     // winner just created.
-    return db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+    return db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId, ...orgScope(ctx) } });
   }
 }
 
@@ -85,11 +90,11 @@ export async function getOwnershipRecord(ctx: Ctx, allocationId: string) {
  * status. */
 export async function startOwnershipDocumentation(ctx: Ctx, allocationId: string) {
   requireManage(ctx);
-  const record = await db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+  const record = await db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId, ...orgScope(ctx) } });
   if (record.stage !== "FULLY_PAID") throw new Error("Ownership documentation can only start once the allocation is fully paid.");
 
   const updated = await db.assetOwnershipRecord.update({
-    where: { allocationId },
+    where: { allocationId, ...orgScope(ctx) },
     data: { stage: "OWNERSHIP_PENDING_DOCUMENTATION", stageUpdatedAt: new Date() },
   });
   await logAudit(ctx, {
@@ -109,17 +114,17 @@ export async function startOwnershipDocumentation(ctx: Ctx, allocationId: string
  */
 export async function transferOwnership(ctx: Ctx, allocationId: string, note?: string | null) {
   if (!can(ctx.role, "approvals.manage")) throw new ForbiddenError("approvals.manage");
-  const record = await db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+  const record = await db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId, ...orgScope(ctx) } });
   if (record.stage !== "OWNERSHIP_PENDING_DOCUMENTATION") {
     throw new Error("Ownership can only be transferred once documentation has started and is in progress.");
   }
   const hasTransferDoc = await db.assetDocument.findFirst({
-    where: { entityType: "OWNERSHIP_RECORD", entityId: record.id, documentType: "OWNERSHIP_TRANSFER" },
+    where: { entityType: "OWNERSHIP_RECORD", entityId: record.id, documentType: "OWNERSHIP_TRANSFER", ...orgScope(ctx) },
   });
   if (!hasTransferDoc) throw new Error("Attach at least one Ownership Transfer document before transferring ownership.");
 
   const updated = await db.assetOwnershipRecord.update({
-    where: { allocationId },
+    where: { allocationId, ...orgScope(ctx) },
     data: {
       stage: "OWNERSHIP_TRANSFERRED",
       stageUpdatedAt: new Date(),
@@ -142,11 +147,11 @@ export async function transferOwnership(ctx: Ctx, allocationId: string, note?: s
  * expected after this. */
 export async function closeOwnershipRecord(ctx: Ctx, allocationId: string, note?: string | null) {
   requireManage(ctx);
-  const record = await db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId } });
+  const record = await db.assetOwnershipRecord.findUniqueOrThrow({ where: { allocationId, ...orgScope(ctx) } });
   if (record.stage !== "OWNERSHIP_TRANSFERRED") throw new Error("Only a record whose ownership has already transferred can be closed.");
 
   const updated = await db.assetOwnershipRecord.update({
-    where: { allocationId },
+    where: { allocationId, ...orgScope(ctx) },
     data: { stage: "CLOSED", stageUpdatedAt: new Date(), closedById: ctx.userId, closedAt: new Date(), closeNote: note?.trim() || null },
   });
   await logAudit(ctx, {
