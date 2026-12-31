@@ -19,6 +19,10 @@ function requirePropose(ctx: Ctx) {
   if (!can(ctx.role, "assetAcquisition.manage")) throw new ForbiddenError("assetAcquisition.manage");
 }
 
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 /** Mirrors assetAcquisitions.ts's assertCanReview: approvals.manage plus assetAcquisition.manage
  * plus separation of duties (the approver can't be whoever proposed the cancellation). */
 function assertCanReview(ctx: Ctx, requestedById: string) {
@@ -37,7 +41,7 @@ async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string):
 export async function listPendingAssetCancellations(ctx: Ctx) {
   if (!can(ctx.role, "approvals.manage")) throw new ForbiddenError("approvals.manage");
   return db.assetCancellation.findMany({
-    where: { status: "PROPOSED" },
+    where: { status: "PROPOSED", ...orgScope(ctx) },
     include: { allocation: { include: { unit: { include: { asset: true } }, owners: { include: { member: true } } } } },
     orderBy: { requestedAt: "asc" },
   });
@@ -46,14 +50,14 @@ export async function listPendingAssetCancellations(ctx: Ctx) {
 export async function getAssetCancellation(ctx: Ctx, id: string) {
   if (!can(ctx.role, "assetAcquisition.view")) throw new ForbiddenError("assetAcquisition.view");
   return db.assetCancellation.findUniqueOrThrow({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     include: { allocation: { include: { unit: { include: { asset: true } }, owners: { include: { member: true } } } }, refundAccount: true },
   });
 }
 
 export async function listAssetCancellationsForAllocation(ctx: Ctx, allocationId: string) {
   if (!can(ctx.role, "assetAcquisition.view")) throw new ForbiddenError("assetAcquisition.view");
-  return db.assetCancellation.findMany({ where: { allocationId }, orderBy: { requestedAt: "desc" } });
+  return db.assetCancellation.findMany({ where: { allocationId, ...orgScope(ctx) }, orderBy: { requestedAt: "desc" } });
 }
 
 /**
@@ -65,15 +69,15 @@ export async function listAssetCancellationsForAllocation(ctx: Ctx, allocationId
 export async function proposeAssetCancellation(ctx: Ctx, allocationId: string, reason: string) {
   requirePropose(ctx);
   if (!reason.trim()) throw new Error("A reason is required to propose a cancellation.");
-  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) } });
   if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can have a cancellation proposed.");
   if (allocation.numberOfInstalments == null) {
     throw new Error("This allocation has no payment plan — use the simple cancel action instead.");
   }
-  const existingPending = await db.assetCancellation.findFirst({ where: { allocationId, status: "PROPOSED" } });
+  const existingPending = await db.assetCancellation.findFirst({ where: { allocationId, status: "PROPOSED", ...orgScope(ctx) } });
   if (existingPending) throw new Error("A cancellation is already pending approval for this allocation.");
 
-  const settings = await getCachedAssetPurchaseSettings();
+  const settings = await getCachedAssetPurchaseSettings(ctx);
   const totalPaid = round2(num(allocation.totalPayable) - num(allocation.outstandingBalance));
   const proposedForfeitAmount = round2((totalPaid * settings.cancellationChargePercent) / 100);
   const proposedRefundAmount = round2(totalPaid - proposedForfeitAmount);
@@ -87,6 +91,7 @@ export async function proposeAssetCancellation(ctx: Ctx, allocationId: string, r
       proposedForfeitAmount,
       proposedRefundAmount,
       requestedById: ctx.userId,
+      ...orgScope(ctx),
     },
   });
 
@@ -95,13 +100,13 @@ export async function proposeAssetCancellation(ctx: Ctx, allocationId: string, r
 }
 
 export async function rejectAssetCancellation(ctx: Ctx, id: string, reason: string) {
-  const existing = await db.assetCancellation.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetCancellation.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   assertCanReview(ctx, existing.requestedById);
   if (existing.status !== "PROPOSED") throw new Error("Only a pending cancellation proposal can be rejected.");
   if (!reason.trim()) throw new Error("A reason is required to reject this proposal.");
 
   const updated = await db.assetCancellation.update({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     data: { status: "REJECTED", decidedById: ctx.userId, decidedAt: new Date(), decisionReason: reason.trim() },
   });
   await logAudit(ctx, { action: "ASSET_CANCELLATION_REJECTED", entityType: "AssetCancellation", entityId: id, before: existing, after: updated });
@@ -127,12 +132,12 @@ export interface ApproveCancellationInput {
  * does for the simpler pre-schedule case.
  */
 export async function approveAssetCancellation(ctx: Ctx, id: string, input: ApproveCancellationInput) {
-  const existing = await db.assetCancellation.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetCancellation.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   assertCanReview(ctx, existing.requestedById);
   if (existing.status !== "PROPOSED") throw new Error("Only a pending cancellation proposal can be approved.");
   if (input.refundAmount < 0 || input.forfeitAmount < 0) throw new Error("Refund and forfeit amounts cannot be negative.");
 
-  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: existing.allocationId } });
+  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: existing.allocationId, ...orgScope(ctx) } });
   if (allocation.status !== "ACTIVE") throw new Error("This allocation is no longer active.");
   if (!allocation.scheduleJournalEntryId) throw new Error("This allocation has no schedule entry on file to reverse.");
 
@@ -148,7 +153,7 @@ export async function approveAssetCancellation(ctx: Ctx, id: string, input: Appr
 
     let fixupEntry = null;
     if (netCollected > 0) {
-      await ensureAssetAcquisitionAccounts(tx);
+      await ensureAssetAcquisitionAccounts(tx, ctx);
       const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
       const forfeitIncomeId = await accountIdByCode(tx, ASSET_CANCELLATION_FEE_INCOME_CODE);
       const lines: JournalEntryLineInput[] = [
@@ -164,18 +169,18 @@ export async function approveAssetCancellation(ctx: Ctx, id: string, input: Appr
     }
 
     const updatedAllocation = await tx.assetAllocation.update({
-      where: { id: allocation.id },
+      where: { id: allocation.id, ...orgScope(ctx) },
       data: { status: "CANCELLED", cancelledById: ctx.userId, cancelledAt: new Date(), cancellationReason: existing.reason },
     });
-    await tx.assetUnit.update({ where: { id: allocation.unitId }, data: { status: "AVAILABLE" } });
-    const application = await tx.assetApplication.findUniqueOrThrow({ where: { id: allocation.applicationId } });
+    await tx.assetUnit.update({ where: { id: allocation.unitId, ...orgScope(ctx) }, data: { status: "AVAILABLE" } });
+    const application = await tx.assetApplication.findUniqueOrThrow({ where: { id: allocation.applicationId, ...orgScope(ctx) } });
     if (application.status === "ALLOCATED") {
-      await tx.assetApplication.update({ where: { id: application.id }, data: { status: "APPROVED" } });
+      await tx.assetApplication.update({ where: { id: application.id, ...orgScope(ctx) }, data: { status: "APPROVED" } });
     }
     await syncOwnershipStage(tx, allocation.id);
 
     const updatedCancellation = await tx.assetCancellation.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: {
         status: "APPROVED",
         decidedById: ctx.userId,

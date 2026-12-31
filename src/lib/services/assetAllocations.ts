@@ -10,6 +10,10 @@ function requirePerm(ctx: Ctx, perm: "assetAcquisition.view" | "assetAcquisition
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 export interface AllocateOwnerInput {
   memberId: string;
   sharePercent: number;
@@ -33,7 +37,7 @@ const SHARE_TOLERANCE = 0.01;
  */
 export async function allocateAsset(ctx: Ctx, input: AllocateInput) {
   requirePerm(ctx, "assetAcquisition.manage");
-  const application = await db.assetApplication.findUniqueOrThrow({ where: { id: input.applicationId } });
+  const application = await db.assetApplication.findUniqueOrThrow({ where: { id: input.applicationId, ...orgScope(ctx) } });
   if (application.status !== "APPROVED" && application.status !== "WAITLISTED") {
     throw new Error("Only an approved or waitlisted application can be allocated.");
   }
@@ -50,14 +54,14 @@ export async function allocateAsset(ctx: Ctx, input: AllocateInput) {
     throw new Error("The applicant must be included among the owners.");
   }
 
-  const units = await db.assetUnit.findMany({ where: { id: { in: input.unitIds } } });
+  const units = await db.assetUnit.findMany({ where: { id: { in: input.unitIds }, ...orgScope(ctx) } });
   if (units.length !== input.unitIds.length) throw new Error("One or more selected units could not be found.");
   for (const unit of units) {
     if (unit.assetId !== application.assetId) throw new Error("A selected unit does not belong to this application's asset.");
     if (unit.status !== "AVAILABLE") throw new Error(`Unit ${unit.unitLabel} is not available for allocation.`);
   }
 
-  const asset = await db.assetAcquisition.findUniqueOrThrow({ where: { id: application.assetId } });
+  const asset = await db.assetAcquisition.findUniqueOrThrow({ where: { id: application.assetId, ...orgScope(ctx) } });
 
   return db.$transaction(async (tx) => {
     const allocations = [];
@@ -70,17 +74,23 @@ export async function allocateAsset(ctx: Ctx, input: AllocateInput) {
           sellingPrice: round2(sellingPrice),
           allocatedById: ctx.userId,
           notes: input.notes?.trim() || null,
+          ...orgScope(ctx),
           owners: {
-            create: owners.map((o) => ({ memberId: o.memberId, sharePercent: round2(o.sharePercent), isPrimary: o.memberId === application.memberId })),
+            create: owners.map((o) => ({
+              memberId: o.memberId,
+              sharePercent: round2(o.sharePercent),
+              isPrimary: o.memberId === application.memberId,
+              ...orgScope(ctx),
+            })),
           },
         },
         include: { owners: true },
       });
-      await tx.assetUnit.update({ where: { id: unit.id }, data: { status: "ALLOCATED" } });
-      await createOwnershipRecord(tx, allocation.id);
+      await tx.assetUnit.update({ where: { id: unit.id, ...orgScope(ctx) }, data: { status: "ALLOCATED" } });
+      await createOwnershipRecord(tx, allocation.id, ctx.organizationId);
       allocations.push(allocation);
     }
-    const updatedApplication = await tx.assetApplication.update({ where: { id: application.id }, data: { status: "ALLOCATED" } });
+    const updatedApplication = await tx.assetApplication.update({ where: { id: application.id, ...orgScope(ctx) }, data: { status: "ALLOCATED" } });
     await logAudit(ctx, {
       action: "ASSET_ALLOCATED",
       entityType: "AssetApplication",
@@ -103,7 +113,7 @@ export async function allocateAsset(ctx: Ctx, input: AllocateInput) {
 export async function cancelAllocation(ctx: Ctx, id: string, reason: string) {
   requirePerm(ctx, "assetAcquisition.manage");
   if (!reason.trim()) throw new Error("A cancellation reason is required.");
-  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id } });
+  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id, ...orgScope(ctx) } });
   if (existing.status !== "ACTIVE") throw new Error("Only an active allocation can be cancelled.");
   if (existing.numberOfInstalments != null) {
     throw new Error("A payment plan has already been generated for this allocation — propose a cancellation instead so the schedule's ledger entry is properly reversed.");
@@ -111,13 +121,13 @@ export async function cancelAllocation(ctx: Ctx, id: string, reason: string) {
 
   return db.$transaction(async (tx) => {
     const updated = await tx.assetAllocation.update({
-      where: { id },
+      where: { id, ...orgScope(ctx) },
       data: { status: "CANCELLED", cancelledById: ctx.userId, cancelledAt: new Date(), cancellationReason: reason.trim() },
     });
-    await tx.assetUnit.update({ where: { id: existing.unitId }, data: { status: "AVAILABLE" } });
-    const application = await tx.assetApplication.findUniqueOrThrow({ where: { id: existing.applicationId } });
+    await tx.assetUnit.update({ where: { id: existing.unitId, ...orgScope(ctx) }, data: { status: "AVAILABLE" } });
+    const application = await tx.assetApplication.findUniqueOrThrow({ where: { id: existing.applicationId, ...orgScope(ctx) } });
     if (application.status === "ALLOCATED") {
-      await tx.assetApplication.update({ where: { id: application.id }, data: { status: "APPROVED" } });
+      await tx.assetApplication.update({ where: { id: application.id, ...orgScope(ctx) }, data: { status: "APPROVED" } });
     }
     await syncOwnershipStage(tx, id);
     await logAudit(ctx, { action: "ASSET_ALLOCATION_CANCELLED", entityType: "AssetAllocation", entityId: id, before: existing, after: updated });
@@ -128,7 +138,11 @@ export async function cancelAllocation(ctx: Ctx, id: string, reason: string) {
 export async function listAllocations(ctx: Ctx, opts: { assetId?: string; status?: string } = {}) {
   requirePerm(ctx, "assetAcquisition.view");
   return db.assetAllocation.findMany({
-    where: { status: opts.status ? (opts.status as AssetAllocationStatus) : undefined, unit: opts.assetId ? { assetId: opts.assetId } : undefined },
+    where: {
+      status: opts.status ? (opts.status as AssetAllocationStatus) : undefined,
+      unit: opts.assetId ? { assetId: opts.assetId } : undefined,
+      ...orgScope(ctx),
+    },
     include: { unit: { include: { asset: true } }, owners: { include: { member: true } }, application: { include: { member: true } } },
     orderBy: { createdAt: "desc" },
   });
@@ -137,7 +151,7 @@ export async function listAllocations(ctx: Ctx, opts: { assetId?: string; status
 export async function getAllocation(ctx: Ctx, id: string) {
   requirePerm(ctx, "assetAcquisition.view");
   return db.assetAllocation.findUniqueOrThrow({
-    where: { id },
+    where: { id, ...orgScope(ctx) },
     include: {
       unit: { include: { asset: true } },
       owners: { include: { member: true } },

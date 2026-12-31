@@ -11,14 +11,25 @@ const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
  *  - User: email must stay checkable for global uniqueness (login, duplicate-account checks)
  *    across the whole deployment, not just the caller's own org — auto-scoping these queries
  *    would silently break that.
- *  - CooperativeSettings: still fetched as a single untagged singleton (getSettings() does
- *    `findFirst()` with no where at all) — rescoping that fetch is its own piece of work,
- *    tracked alongside the rest of the service-layer scoping, not bundled in here.
+ *  - CooperativeSettings, AssetPurchaseSettings: both still fetched as a single untagged
+ *    singleton via `findFirst()` with no where at all — rescoped explicitly in settings.ts
+ *    instead (getSettings/getCachedSettings, getAssetPurchaseSettings/getCachedAssetPurchaseSettings),
+ *    not auto-scoped here.
  *  - Organization itself has no organizationId column to inject.
  */
 const TENANT_MODELS = new Set([
   "Account",
   "ApiKey",
+  "AssetAcquisition",
+  "AssetAllocation",
+  "AssetAllocationOwner",
+  "AssetApplication",
+  "AssetCancellation",
+  "AssetDocument",
+  "AssetInstalment",
+  "AssetOwnershipRecord",
+  "AssetPayment",
+  "AssetUnit",
   "AuditLog",
   "BalanceImport",
   "BalanceImportRow",

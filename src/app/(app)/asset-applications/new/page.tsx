@@ -9,7 +9,7 @@ export default async function NewAssetApplicationPage({ searchParams }: { search
   const { memberId } = await searchParams;
   const [members, assets] = await Promise.all([listMembers(ctx, { status: "ACTIVE" }), listAssets(ctx)]);
   const eligibleAssets = assets.filter((a) => a.status === "APPROVED" && a.units.some((u) => u.status === "AVAILABLE"));
-  const eligibility = memberId ? await checkAssetPurchaseEligibility(memberId) : null;
+  const eligibility = memberId ? await checkAssetPurchaseEligibility(memberId, ctx) : null;
 
   return (
     <div className="max-w-2xl space-y-4">

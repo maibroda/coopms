@@ -10,6 +10,7 @@ import { declareOrRecomputeDraft, listDeclarations } from "@/lib/services/divide
 import { createAccount, postJournalEntry, listAccounts, listJournalEntries } from "@/lib/services/ledger";
 import { createApiKey, listApiKeys } from "@/lib/services/apiKeys";
 import { createStaffUser, listStaffUsers } from "@/lib/services/users";
+import { registerAsset, listAssets, type AssetAcquisitionInput } from "@/lib/services/assetAcquisitions";
 import { enterOrganizationContext } from "@/lib/auth/orgContext";
 import type { Ctx } from "@/lib/auth/context";
 
@@ -38,6 +39,17 @@ function memberInput(membershipNumber: string, fullName: string): MemberInput {
     dateJoined: "2020-01-01",
     monthlyContribution: 1000,
     openingSavingsBalance: 10_000_000,
+  };
+}
+
+function assetAcquisitionInput(fundingSourceAccountId: string, title: string): AssetAcquisitionInput {
+  return {
+    title,
+    category: "LANDED_PROPERTY",
+    acquisitionCost: 1_000_000,
+    sellingPrice: 1_200_000,
+    acquisitionDate: new Date("2070-01-01"),
+    fundingSourceAccountId,
   };
 }
 
@@ -283,6 +295,32 @@ describe("Multi-org Phase 0: cross-tenant isolation", () => {
     // this file's remaining tests run.
     await db.journalEntry.deleteMany({ where: { reference: { in: ["MULTIORG-LEDGER-A", "MULTIORG-LEDGER-B"] } } });
     await db.account.deleteMany({ where: { code: { in: ["MULTIORG-TEST-A", "MULTIORG-TEST-B"] } } });
+  });
+
+  it("scopes AssetAcquisition create/list to the caller's organization (explicit scoping in assetAcquisitions.ts)", async () => {
+    // Each org gets its own funding-source Account, same reasoning as the ledger sub-test above
+    // (Account.code is a global unique business key).
+    const fundingAccountA = await createAccount(ctxA, { code: "MULTIORG-ASSET-A", name: "Multiorg Asset Test A Bank", type: "ASSET" });
+    const fundingAccountB = await createAccount(ctxB, { code: "MULTIORG-ASSET-B", name: "Multiorg Asset Test B Bank", type: "ASSET" });
+
+    const assetA = await registerAsset(ctxA, assetAcquisitionInput(fundingAccountA.id, "Multiorg Test A Asset"));
+    const assetB = await registerAsset(ctxB, assetAcquisitionInput(fundingAccountB.id, "Multiorg Test B Asset"));
+
+    expect(assetA.organizationId).toBe(orgA.id);
+    expect(assetB.organizationId).toBe(orgB.id);
+
+    const listedByA = await listAssets(ctxA);
+    const listedByB = await listAssets(ctxB);
+    const idsA = listedByA.map((a) => a.id);
+    const idsB = listedByB.map((a) => a.id);
+    expect(idsA).toContain(assetA.id);
+    expect(idsA).not.toContain(assetB.id);
+    expect(idsB).toContain(assetB.id);
+    expect(idsB).not.toContain(assetA.id);
+
+    await db.assetUnit.deleteMany({ where: { assetId: { in: [assetA.id, assetB.id] } } });
+    await db.assetAcquisition.deleteMany({ where: { id: { in: [assetA.id, assetB.id] } } });
+    await db.account.deleteMany({ where: { code: { in: ["MULTIORG-ASSET-A", "MULTIORG-ASSET-B"] } } });
   });
 
   it("scopes ApiKey create/list to the caller's organization (explicit scoping in apiKeys.ts)", async () => {

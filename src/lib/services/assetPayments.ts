@@ -24,6 +24,10 @@ function requirePerm(ctx: Ctx, perm: "assetAcquisition.view" | "assetAcquisition
   if (!can(ctx.role, perm)) throw new ForbiddenError(perm);
 }
 
+function orgScope(ctx: Ctx): { organizationId: string } | Record<string, never> {
+  return ctx.organizationId ? { organizationId: ctx.organizationId } : {};
+}
+
 async function accountIdByCode(tx: Db | Prisma.TransactionClient, code: string): Promise<string> {
   const account = await tx.account.findUniqueOrThrow({ where: { code } });
   return account.id;
@@ -68,11 +72,11 @@ export interface GenerateScheduleInput {
  */
 export async function generateInstalmentSchedule(ctx: Ctx, allocationId: string, input: GenerateScheduleInput) {
   requirePerm(ctx, "assetAcquisition.manage");
-  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId }, include: { unit: { include: { asset: true } } } });
+  const allocation = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) }, include: { unit: { include: { asset: true } } } });
   if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can have a payment plan generated.");
   if (allocation.numberOfInstalments != null) throw new Error("A payment plan has already been generated for this allocation.");
 
-  const settings = await getCachedAssetPurchaseSettings();
+  const settings = await getCachedAssetPurchaseSettings(ctx);
   const sellingPrice = num(allocation.sellingPrice);
   const asset = allocation.unit.asset;
 
@@ -112,7 +116,7 @@ export async function generateInstalmentSchedule(ctx: Ctx, allocationId: string,
   });
 
   return db.$transaction(async (tx) => {
-    await ensureAssetAcquisitionAccounts(tx);
+    await ensureAssetAcquisitionAccounts(tx, ctx);
     const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
     const propertyId = await accountIdByCode(tx, PROPERTY_HELD_FOR_SALE_CODE);
     const gainId = await accountIdByCode(tx, ASSET_SALE_GAIN_CODE);
@@ -148,11 +152,12 @@ export async function generateInstalmentSchedule(ctx: Ctx, allocationId: string,
         principalDue: r.principal,
         interestDue: r.interest,
         amountDue: r.amountDue,
+        ...orgScope(ctx),
       })),
     });
 
     const updated = await tx.assetAllocation.update({
-      where: { id: allocationId },
+      where: { id: allocationId, ...orgScope(ctx) },
       data: {
         costBasis,
         depositAmount,
@@ -205,7 +210,7 @@ async function applyLatePenaltyIfDue(
 ): Promise<number> {
   if (settings.latePenaltyRatePercent <= 0) return 0;
   const nextDue = await tx.assetInstalment.findFirst({
-    where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] } },
+    where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] }, ...orgScope(ctx) },
     orderBy: { periodIndex: "asc" },
   });
   if (!nextDue || num(nextDue.penaltyAmount) > 0) return 0;
@@ -217,11 +222,11 @@ async function applyLatePenaltyIfDue(
   if (penalty <= 0) return 0;
 
   await tx.assetInstalment.update({
-    where: { id: nextDue.id },
+    where: { id: nextDue.id, ...orgScope(ctx) },
     data: { amountDue: round2(num(nextDue.amountDue) + penalty), penaltyAmount: penalty },
   });
 
-  await ensureAssetAcquisitionAccounts(tx);
+  await ensureAssetAcquisitionAccounts(tx, ctx);
   const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
   const penaltyIncomeId = await accountIdByCode(tx, ASSET_LATE_PENALTY_INCOME_CODE);
   await postJournalEntry(
@@ -252,18 +257,18 @@ async function applyLatePenaltyIfDue(
 export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: RecordPaymentInput) {
   requirePerm(ctx, "assetAcquisition.manage");
   if (!(input.amount > 0)) throw new Error("Amount must be greater than zero.");
-  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) } });
   if (existing.status !== "ACTIVE") throw new Error("Only an active allocation can receive a payment.");
   if (existing.numberOfInstalments == null) throw new Error("Generate a payment plan before recording payments.");
 
   const paidOn = new Date(input.paidOn);
-  const settings = await getCachedAssetPurchaseSettings();
+  const settings = await getCachedAssetPurchaseSettings(ctx);
 
   return db.$transaction(async (tx) => {
     // Re-read inside the transaction — not the pre-transaction `existing` — and guard the final
     // write below with a conditional update against this exact value, so a concurrent payment or
     // restructure that commits in between isn't silently clobbered by a stale balance.
-    const allocation = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+    const allocation = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) } });
     if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can receive a payment.");
     const outstandingBalance = num(allocation.outstandingBalance);
     if (outstandingBalance <= 0) throw new Error("This allocation's payment plan is already fully settled.");
@@ -272,7 +277,7 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
     const effectiveOutstanding = round2(outstandingBalance + penalty);
 
     const pending = await tx.assetInstalment.findMany({
-      where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] } },
+      where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] }, ...orgScope(ctx) },
       orderBy: { periodIndex: "asc" },
     });
 
@@ -314,7 +319,7 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
 
       const newAmountPaid = round2(num(inst.amountPaid) + portion);
       await tx.assetInstalment.update({
-        where: { id: inst.id },
+        where: { id: inst.id, ...orgScope(ctx) },
         data: { amountPaid: newAmountPaid, status: newAmountPaid >= num(inst.amountDue) ? "PAID" : "PARTIALLY_PAID" },
       });
       if (!input.settleInFull) leftover = round2(leftover - portion);
@@ -322,7 +327,7 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
 
     const balanceAfter = round2(effectiveOutstanding - applied - discountApplied);
 
-    await ensureAssetAcquisitionAccounts(tx);
+    await ensureAssetAcquisitionAccounts(tx, ctx);
     const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
     const entryLines: JournalEntryLineInput[] = [{ accountId: input.destinationAccountId, debit: applied, credit: 0 }, { accountId: receivableId, debit: 0, credit: applied }];
     const entry = await postJournalEntry(
@@ -362,11 +367,12 @@ export async function recordAssetPayment(ctx: Ctx, allocationId: string, input: 
         journalEntryId: entry.id,
         balanceAfter,
         recordedById: ctx.userId,
+        ...orgScope(ctx),
       },
     });
 
     const result = await tx.assetAllocation.updateMany({
-      where: { id: allocationId, outstandingBalance },
+      where: { id: allocationId, outstandingBalance, ...orgScope(ctx) },
       data: { outstandingBalance: balanceAfter, status: balanceAfter <= 0 ? "COMPLETED" : undefined },
     });
     if (result.count === 0) {
@@ -409,12 +415,12 @@ export interface AssetArrearsRow {
  */
 export async function getAssetArrears(ctx: Ctx): Promise<AssetArrearsRow[]> {
   requirePerm(ctx, "assetAcquisition.view");
-  const settings = await getCachedAssetPurchaseSettings();
+  const settings = await getCachedAssetPurchaseSettings(ctx);
   const now = new Date();
   const graceMs = settings.gracePeriodDays * 24 * 60 * 60 * 1000;
 
   const allocations = await db.assetAllocation.findMany({
-    where: { status: "ACTIVE", numberOfInstalments: { not: null } },
+    where: { status: "ACTIVE", numberOfInstalments: { not: null }, ...orgScope(ctx) },
     include: {
       unit: { include: { asset: true } },
       owners: { include: { member: true } },
@@ -497,14 +503,14 @@ export interface RestructureInput {
  */
 export async function restructureAssetAllocation(ctx: Ctx, allocationId: string, input: RestructureInput) {
   requirePerm(ctx, "assetAcquisition.manage");
-  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+  const existing = await db.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) } });
   if (existing.status !== "ACTIVE") throw new Error("Only an active allocation can be restructured.");
   if (existing.numberOfInstalments == null) throw new Error("This allocation has no payment plan to restructure.");
   if (input.interestRate < 0) throw new Error("Interest rate cannot be negative.");
   if (!Number.isInteger(input.numberOfInstalments) || input.numberOfInstalments < 1) {
     throw new Error("Number of instalments must be a whole number of at least 1.");
   }
-  const settings = await getCachedAssetPurchaseSettings();
+  const settings = await getCachedAssetPurchaseSettings(ctx);
   const termMonths = approxTermMonths(input.numberOfInstalments, input.frequency, input.customIntervalDays);
   if (termMonths > settings.maxInstalmentMonths) {
     throw new Error(`This term is too long — the policy caps instalment plans at ${settings.maxInstalmentMonths} months.`);
@@ -514,13 +520,13 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
     // Re-read the allocation inside the transaction — not the pre-transaction `existing` — and
     // guard the final write below with a conditional update against this exact value, so a payment
     // or another restructure that commits in between isn't silently clobbered by a stale balance.
-    const allocation = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+    const allocation = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) } });
     if (allocation.status !== "ACTIVE") throw new Error("Only an active allocation can be restructured.");
     const outstandingBalance = num(allocation.outstandingBalance);
     if (outstandingBalance <= 0) throw new Error("This allocation's plan is already fully settled — there's nothing to restructure.");
 
     const unpaid = await tx.assetInstalment.findMany({
-      where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] } },
+      where: { allocationId, status: { in: ["PENDING", "PARTIALLY_PAID"] }, ...orgScope(ctx) },
       orderBy: { periodIndex: "asc" },
     });
     if (unpaid.length === 0) throw new Error("This allocation's plan is already fully settled — there's nothing to restructure.");
@@ -536,9 +542,9 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
     // outstandingBalance regardless of rounding in the principal/interest split above.
     const remainingOldInterest = round2(outstandingBalance - remainingPrincipal);
 
-    await tx.assetInstalment.updateMany({ where: { id: { in: unpaid.map((i) => i.id) } }, data: { status: "SUPERSEDED" } });
+    await tx.assetInstalment.updateMany({ where: { id: { in: unpaid.map((i) => i.id) }, ...orgScope(ctx) }, data: { status: "SUPERSEDED" } });
 
-    const maxPeriodIndex = await tx.assetInstalment.aggregate({ where: { allocationId }, _max: { periodIndex: true } });
+    const maxPeriodIndex = await tx.assetInstalment.aggregate({ where: { allocationId, ...orgScope(ctx) }, _max: { periodIndex: true } });
     const nextPeriodIndex = (maxPeriodIndex._max.periodIndex ?? -1) + 1;
 
     const calc = calcAssetInstalmentSchedule({
@@ -562,13 +568,14 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
         principalDue: r.principal,
         interestDue: r.interest,
         amountDue: r.amountDue,
+        ...orgScope(ctx),
       })),
     });
 
     const newTotalInterest = calc.totalInterest;
     const interestDelta = round2(newTotalInterest - remainingOldInterest);
     if (interestDelta !== 0) {
-      await ensureAssetAcquisitionAccounts(tx);
+      await ensureAssetAcquisitionAccounts(tx, ctx);
       const receivableId = await accountIdByCode(tx, ASSET_INSTALMENT_RECEIVABLE_CODE);
       const interestIncomeId = await accountIdByCode(tx, ASSET_INTEREST_INCOME_CODE);
       const memo = `Restructuring interest adjustment — allocation ${allocationId}`;
@@ -595,7 +602,7 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
 
     const newOutstandingBalance = round2(remainingPrincipal + newTotalInterest);
     const result = await tx.assetAllocation.updateMany({
-      where: { id: allocationId, outstandingBalance },
+      where: { id: allocationId, outstandingBalance, ...orgScope(ctx) },
       data: {
         interestRate: input.interestRate,
         frequency: input.frequency,
@@ -613,7 +620,7 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
     if (result.count === 0) {
       throw new Error("This allocation was just changed by another payment or restructure — refresh and try again.");
     }
-    const updated = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId } });
+    const updated = await tx.assetAllocation.findUniqueOrThrow({ where: { id: allocationId, ...orgScope(ctx) } });
 
     await syncOwnershipStage(tx, allocationId);
     await logAudit(ctx, {
@@ -629,12 +636,12 @@ export async function restructureAssetAllocation(ctx: Ctx, allocationId: string,
 
 export async function listInstalments(ctx: Ctx, allocationId: string) {
   requirePerm(ctx, "assetAcquisition.view");
-  return db.assetInstalment.findMany({ where: { allocationId }, orderBy: { periodIndex: "asc" } });
+  return db.assetInstalment.findMany({ where: { allocationId, ...orgScope(ctx) }, orderBy: { periodIndex: "asc" } });
 }
 
 export async function listPayments(ctx: Ctx, allocationId: string) {
   requirePerm(ctx, "assetAcquisition.view");
-  return db.assetPayment.findMany({ where: { allocationId }, include: { destinationAccount: true }, orderBy: { paidOn: "desc" } });
+  return db.assetPayment.findMany({ where: { allocationId, ...orgScope(ctx) }, include: { destinationAccount: true }, orderBy: { paidOn: "desc" } });
 }
 
 /** Member-safe: a member's own purchases with their schedule and payment history, for the
@@ -644,7 +651,7 @@ export async function listMyAssetAllocations(ctx: Ctx) {
   requirePerm(ctx, "self.request");
   if (!ctx.memberId) return [];
   return db.assetAllocation.findMany({
-    where: { owners: { some: { memberId: ctx.memberId } }, numberOfInstalments: { not: null } },
+    where: { owners: { some: { memberId: ctx.memberId } }, numberOfInstalments: { not: null }, ...orgScope(ctx) },
     include: {
       unit: { include: { asset: true } },
       owners: { include: { member: true } },
