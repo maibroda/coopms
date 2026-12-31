@@ -12,7 +12,7 @@ import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function AssetArrearsReportPage() {
   const ctx = await requirePage("reports.view");
-  const [rows, settings] = await Promise.all([getAssetArrears(ctx), getCachedSettings()]);
+  const [rows, settings] = await Promise.all([getAssetArrears(ctx), getCachedSettings(ctx)]);
 
   const totalOverdue = rows.reduce((s, r) => s + r.overdueAmount, 0);
   const totalOutstanding = rows.reduce((s, r) => s + r.outstandingBalance, 0);

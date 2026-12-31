@@ -14,7 +14,7 @@ export default async function AssetFinancialReportPage({ searchParams }: { searc
   const ctx = await requirePage("reports.view");
   const sp = await searchParams;
 
-  const [report, settings] = await Promise.all([getAssetFinancialReport(ctx, { from: sp.from, to: sp.to }), getCachedSettings()]);
+  const [report, settings] = await Promise.all([getAssetFinancialReport(ctx, { from: sp.from, to: sp.to }), getCachedSettings(ctx)]);
 
   const exportParams = new URLSearchParams();
   if (sp.from) exportParams.set("from", sp.from);

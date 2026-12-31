@@ -15,7 +15,7 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
   const sp = await searchParams;
   const year = Number(sp.year) || new Date().getFullYear();
 
-  const [tb, settings] = await Promise.all([getTrialBalance(ctx, year), getCachedSettings()]);
+  const [tb, settings] = await Promise.all([getTrialBalance(ctx, year), getCachedSettings(ctx)]);
 
   return (
     <div className="space-y-6">

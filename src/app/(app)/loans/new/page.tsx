@@ -9,7 +9,7 @@ export default async function NewLoanPage({ searchParams }: { searchParams: Prom
   const ctx = await requirePage("loan.manage");
   const { memberId } = await searchParams;
   const [members, products] = await Promise.all([listMembers(ctx, { status: "ACTIVE" }), listLoanProducts(true, ctx)]);
-  const eligibility = memberId ? await checkLoanEligibility(memberId) : null;
+  const eligibility = memberId ? await checkLoanEligibility(memberId, 0, ctx) : null;
 
   return (
     <div className="max-w-2xl space-y-4">

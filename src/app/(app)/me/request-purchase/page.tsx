@@ -8,7 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 export default async function RequestPurchasePage() {
   const ctx = await requirePage("self.request");
   if (!ctx.memberId) redirect("/me");
-  const [eligibility, settings] = await Promise.all([checkPurchaseEligibility(ctx.memberId), getCachedSettings()]);
+  const [eligibility, settings] = await Promise.all([checkPurchaseEligibility(ctx.memberId), getCachedSettings(ctx)]);
 
   return (
     <div className="max-w-2xl space-y-4">

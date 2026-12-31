@@ -32,7 +32,7 @@ export default async function AssetSummaryReportPage({
       page,
       pageSize: DEFAULT_PAGE_SIZE,
     }),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();

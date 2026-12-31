@@ -27,7 +27,7 @@ export default async function AssetAllocationReportPage({
   const [report, members, settings] = await Promise.all([
     getAssetAllocationReport(ctx, { from: sp.from, to: sp.to, memberId: sp.memberId, status: sp.status, page, pageSize: DEFAULT_PAGE_SIZE }),
     listMembers(ctx),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();

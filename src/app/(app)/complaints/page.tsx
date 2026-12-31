@@ -9,7 +9,7 @@ import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function ComplaintsPage() {
   const ctx = await requirePage("complaint.view");
-  const [complaints, settings] = await Promise.all([listComplaints(ctx), getCachedSettings()]);
+  const [complaints, settings] = await Promise.all([listComplaints(ctx), getCachedSettings(ctx)]);
 
   const open = complaints.filter((c) => c.status === "OPEN");
   const escalated = complaints.filter((c) => c.status === "ESCALATED");

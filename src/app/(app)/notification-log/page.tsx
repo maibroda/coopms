@@ -12,7 +12,7 @@ import { RetryDeliveryButton } from "@/components/forms/retry-delivery-button";
 
 export default async function NotificationLogPage() {
   const ctx = await requirePage("audit.view");
-  const [deliveries, settings] = await Promise.all([listNotificationDeliveries(ctx, { take: 200 }), getCachedSettings()]);
+  const [deliveries, settings] = await Promise.all([listNotificationDeliveries(ctx, { take: 200 }), getCachedSettings(ctx)]);
   const canRetry = can(ctx.role, "settings.manage");
 
   return (

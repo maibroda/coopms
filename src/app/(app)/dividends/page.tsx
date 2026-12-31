@@ -15,7 +15,7 @@ import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function DividendsPage() {
   const ctx = await requirePage("dividend.view");
-  const [declarations, settings] = await Promise.all([listDeclarations(ctx), getCachedSettings()]);
+  const [declarations, settings] = await Promise.all([listDeclarations(ctx), getCachedSettings(ctx)]);
 
   const approved = declarations.filter((d) => d.status === "APPROVED");
   const recons = await Promise.all(approved.map((d) => reconciliation(ctx, d.id)));

@@ -56,8 +56,8 @@ const MIN_MONTHS_BEFORE_BORROWING = 6;
  * joiners can still buy on credit via product sales, which has its own separate eligibility
  * check that doesn't apply this tenure restriction.
  */
-export async function checkLoanEligibility(memberId: string, requestedAmount = 0): Promise<EligibilityResult> {
-  const [savings, settings] = await Promise.all([totalSavings(memberId), getCachedSettings()]);
+export async function checkLoanEligibility(memberId: string, requestedAmount = 0, ctx?: Ctx): Promise<EligibilityResult> {
+  const [savings, settings] = await Promise.all([totalSavings(memberId), getCachedSettings(ctx)]);
   const member = await db.member.findUniqueOrThrow({ where: { id: memberId } });
   const openLoans = await db.loan.findMany({
     where: { memberId, status: { in: ["ACTIVE", "PENDING"] } },
@@ -105,8 +105,8 @@ function buildLoanData(input: LoanInput) {
  * Over the cap WITH a reason is allowed through, but always as a flagged exception that forces
  * PENDING + Admin-only approval, never a silent bypass.
  */
-async function resolveEligibility(input: LoanInput): Promise<{ isException: boolean }> {
-  const eligibility = await checkLoanEligibility(input.memberId, input.loanAmount);
+async function resolveEligibility(input: LoanInput, ctx?: Ctx): Promise<{ isException: boolean }> {
+  const eligibility = await checkLoanEligibility(input.memberId, input.loanAmount, ctx);
   if (eligibility.eligible) return { isException: false };
   // Hard rule, no exception path — a member under 6 months' tenure can't borrow at all yet,
   // regardless of how small the request or how strong the reason given.
@@ -135,7 +135,7 @@ async function resolveEligibility(input: LoanInput): Promise<{ isException: bool
  */
 export async function createLoan(ctx: Ctx, input: LoanInput) {
   requirePerm(ctx, "loan.manage");
-  const { isException } = await resolveEligibility(input);
+  const { isException } = await resolveEligibility(input, ctx);
   const data = buildLoanData(input);
   // Exceptions always require deliberate Admin review — never auto-approved, even for an Admin.
   const autoApprove = ctx.role === "ADMIN" && !isException;
@@ -165,7 +165,7 @@ export async function requestLoan(ctx: Ctx, input: Omit<LoanInput, "memberId">) 
   requirePerm(ctx, "self.request");
   if (!ctx.memberId) throw new Error("Your account isn't linked to a membership record yet.");
   const full: LoanInput = { ...input, memberId: ctx.memberId };
-  const { isException } = await resolveEligibility(full);
+  const { isException } = await resolveEligibility(full, ctx);
   const data = buildLoanData(full);
   const loan = await db.loan.create({
     data: { ...data, ...orgScope(ctx), status: "PENDING", requestedById: ctx.userId, isExceptionRequest: isException, exceptionReason: isException ? input.exceptionReason!.trim() : null },
@@ -205,7 +205,7 @@ export async function approveLoan(ctx: Ctx, loanId: string) {
   if (!loan.isExceptionRequest) {
     // Re-check eligibility at approval time — savings/other loans may have moved since the
     // request. Skipped for exceptions, since exceeding the normal cap is the whole point.
-    const eligibility = await checkLoanEligibility(loan.memberId, 0);
+    const eligibility = await checkLoanEligibility(loan.memberId, 0, ctx);
     const currentOutstandingWithoutThis = eligibility.currentOutstandingPrincipal - num(loan.loanAmount);
     if (currentOutstandingWithoutThis + num(loan.loanAmount) > eligibility.maxBorrowable) {
       throw new Error("This loan no longer fits the member's eligibility — reject it and ask them to re-request a smaller amount.");

@@ -21,7 +21,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
   const page = parsePage(pageParam);
   const [result, settings] = await Promise.all([
     listSalesPaginated(ctx, { page, pageSize: DEFAULT_PAGE_SIZE }),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
   const sales = result.items;
   const canManage = can(ctx.role, "sale.manage");

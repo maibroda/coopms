@@ -8,7 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 export default async function NewSalePage({ searchParams }: { searchParams: Promise<{ memberId?: string }> }) {
   const ctx = await requirePage("sale.manage");
   const { memberId } = await searchParams;
-  const [members, settings] = await Promise.all([listMembers(ctx, { status: "ACTIVE" }), getCachedSettings()]);
+  const [members, settings] = await Promise.all([listMembers(ctx, { status: "ACTIVE" }), getCachedSettings(ctx)]);
   const eligibility = memberId ? await checkPurchaseEligibility(memberId) : null;
 
   return (
