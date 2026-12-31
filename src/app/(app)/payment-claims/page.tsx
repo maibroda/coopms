@@ -12,7 +12,7 @@ import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function PaymentClaimsPage() {
   const ctx = await requirePage("payments.manage");
-  const [claims, settings] = await Promise.all([listPaymentClaims(ctx, { take: 200 }), getCachedSettings()]);
+  const [claims, settings] = await Promise.all([listPaymentClaims(ctx, { take: 200 }), getCachedSettings(ctx)]);
 
   return (
     <div className="space-y-4">

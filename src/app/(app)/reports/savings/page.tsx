@@ -35,7 +35,7 @@ export default async function SavingsContributionsReportPage({
       pageSize: DEFAULT_PAGE_SIZE,
     }),
     listMembers(ctx),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();

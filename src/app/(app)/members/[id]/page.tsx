@@ -27,7 +27,7 @@ export default async function MemberDetailPage({ params }: { params: Promise<{ i
   const { id } = await params;
   const { member, loans, sales, totals } = await memberSummary(ctx, id);
   const [loanEligibility, purchaseEligibility, ledger] = await Promise.all([
-    checkLoanEligibility(id),
+    checkLoanEligibility(id, 0, ctx),
     checkPurchaseEligibility(id),
     memberLedger(id),
   ]);

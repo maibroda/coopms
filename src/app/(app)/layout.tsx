@@ -10,7 +10,7 @@ import { logoutAction } from "@/app/actions/auth";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await requirePage();
-  const [settings, unread] = await Promise.all([getCachedSettings(), unreadCount(ctx)]);
+  const [settings, unread] = await Promise.all([getCachedSettings(ctx), unreadCount(ctx)]);
   const filterNav = (navItems: NavItem[]): NavItem[] =>
     navItems
       .filter((i) => can(ctx.role, i.perm))

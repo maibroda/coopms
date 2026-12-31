@@ -15,7 +15,7 @@ export default async function FinancialPositionPage({ searchParams }: { searchPa
   const sp = await searchParams;
   const year = Number(sp.year) || new Date().getFullYear();
 
-  const [sofp, settings] = await Promise.all([getStatementOfFinancialPosition(ctx, year), getCachedSettings()]);
+  const [sofp, settings] = await Promise.all([getStatementOfFinancialPosition(ctx, year), getCachedSettings(ctx)]);
   const balanced = Math.abs(sofp.check) < 1;
 
   return (

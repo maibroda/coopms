@@ -25,7 +25,7 @@ export default async function MemberAssetPurchaseReportPage({
   const [report, members, settings] = await Promise.all([
     getMemberAssetPurchaseReport(ctx, { from: sp.from, to: sp.to, memberId: sp.memberId, page, pageSize: DEFAULT_PAGE_SIZE }),
     listMembers(ctx),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();

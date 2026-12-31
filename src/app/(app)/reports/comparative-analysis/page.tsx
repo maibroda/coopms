@@ -59,7 +59,7 @@ export default async function ComparativeAnalysisPage({ searchParams }: { search
   const sp = await searchParams;
   const year = Number(sp.year) || new Date().getFullYear();
 
-  const [comparative, settings] = await Promise.all([getComparativeAnalysis(ctx, year), getCachedSettings()]);
+  const [comparative, settings] = await Promise.all([getComparativeAnalysis(ctx, year), getCachedSettings(ctx)]);
 
   return (
     <div className="space-y-6">

@@ -16,7 +16,7 @@ export default async function ProfitAndLossPage({ searchParams }: { searchParams
   const sp = await searchParams;
   const year = Number(sp.year) || new Date().getFullYear();
 
-  const [trading, pl, settings] = await Promise.all([getTradingAccount(ctx, year), getProfitOrLoss(ctx, year), getCachedSettings()]);
+  const [trading, pl, settings] = await Promise.all([getTradingAccount(ctx, year), getProfitOrLoss(ctx, year), getCachedSettings(ctx)]);
 
   return (
     <div className="space-y-6">

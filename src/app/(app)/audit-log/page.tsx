@@ -9,7 +9,7 @@ import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function AuditLogPage() {
   const ctx = await requirePage("audit.view");
-  const [entries, settings] = await Promise.all([listAuditLog(ctx, { take: 200 }), getCachedSettings()]);
+  const [entries, settings] = await Promise.all([listAuditLog(ctx, { take: 200 }), getCachedSettings(ctx)]);
 
   return (
     <div className="space-y-4">

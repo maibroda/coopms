@@ -38,7 +38,7 @@ export default async function LoanRepaymentReportPage({
       pageSize: DEFAULT_PAGE_SIZE,
     }),
     listMembers(ctx),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();

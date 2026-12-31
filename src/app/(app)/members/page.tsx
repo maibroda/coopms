@@ -32,7 +32,7 @@ export default async function MembersPage({
   const page = parsePage(pageParam);
   const [result, settings] = await Promise.all([
     listMembersPaginated(ctx, { q, page, pageSize: DEFAULT_PAGE_SIZE }),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   return (

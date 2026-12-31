@@ -14,7 +14,7 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const year = Number(sp.year) || new Date().getFullYear();
 
-  const [cf, settings] = await Promise.all([getCashFlowStatement(ctx, year), getCachedSettings()]);
+  const [cf, settings] = await Promise.all([getCashFlowStatement(ctx, year), getCachedSettings(ctx)]);
   const balanced = cf.check != null && Math.abs(cf.check) < 1;
 
   return (

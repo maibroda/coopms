@@ -26,7 +26,7 @@ export default async function InstalmentCollectionReportPage({
   const [report, members, settings] = await Promise.all([
     getInstalmentCollectionReport(ctx, { from: sp.from, to: sp.to, memberId: sp.memberId, page, pageSize: DEFAULT_PAGE_SIZE }),
     listMembers(ctx),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();

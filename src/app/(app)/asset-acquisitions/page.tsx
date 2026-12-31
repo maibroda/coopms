@@ -14,7 +14,7 @@ import { ReportPrintHeader } from "@/components/report-print-header";
 
 export default async function AssetAcquisitionsPage() {
   const ctx = await requirePage("assetAcquisition.view");
-  const [assets, settings] = await Promise.all([listAssets(ctx), getCachedSettings()]);
+  const [assets, settings] = await Promise.all([listAssets(ctx), getCachedSettings(ctx)]);
   const canManage = can(ctx.role, "assetAcquisition.manage");
 
   return (

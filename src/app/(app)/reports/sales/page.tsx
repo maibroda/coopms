@@ -48,7 +48,7 @@ export default async function SalesReportPage({
       pageSize: DEFAULT_PAGE_SIZE,
     }),
     listMembers(ctx),
-    getCachedSettings(),
+    getCachedSettings(ctx),
   ]);
 
   const exportParams = new URLSearchParams();
